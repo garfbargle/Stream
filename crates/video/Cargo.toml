@@ -1,0 +1,11 @@
+[package]
+name = "stream-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

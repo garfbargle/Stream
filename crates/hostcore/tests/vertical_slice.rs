@@ -1,0 +1,342 @@
+//! The vertical slice, end to end, against real services:
+//!
+//!   host registers → shows a code → client pairs → identities persist →
+//!   client connects across the (loopback) internet → encrypted session →
+//!   capture/encode/stream → input injected → disconnect →
+//!   reconnect **without pairing again**
+//!
+//! Capture and injection are exercised through the real `stream-capture`
+//! traits with a deterministic test backend, so the session driver, protocol,
+//! transport, relay, and crypto are all the production code paths. The macOS
+//! platform backend is covered separately (it needs screen-recording
+//! permission and a GUI session, which CI does not have).
+
+use bytes::Bytes;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use stream_capture::{
+    CaptureError, CaptureEvent, CaptureSession, Capturer, Clipboard, CursorEvent, CursorSource, HostPlatform, Injector, Surfaces, Target,
+};
+use stream_protocol::control::{AppInfo, DisplayInfo, WindowInfo};
+use stream_protocol::input::InputEvent;
+use stream_protocol::SurfaceId;
+use stream_video::{CaptureFrame, EncodedFrame, Encoder, EncoderSettings};
+
+// ------------------------------------------------------------ test platform
+
+/// A capturer that produces deterministic frames on demand.
+struct TestCapturer;
+
+struct TestSession {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+impl CaptureSession for TestSession {
+    fn set_output_size(&mut self, _w: u32, _h: u32) -> stream_capture::Result<()> {
+        Ok(())
+    }
+    fn set_fps(&mut self, _fps: u32) -> stream_capture::Result<()> {
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Capturer for TestCapturer {
+    fn start(
+        &self,
+        _target: Target,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> stream_capture::Result<(Box<dyn CaptureSession>, crossbeam_channel::Receiver<CaptureEvent>)> {
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        std::thread::spawn(move || {
+            let mut n = 0u32;
+            while !stop2.load(Ordering::Relaxed) {
+                // A changing pattern so the encoder has real work to do.
+                let mut bgra = vec![0u8; (width * height * 4) as usize];
+                for (i, px) in bgra.chunks_mut(4).enumerate() {
+                    px[0] = ((i as u32 + n) % 255) as u8;
+                    px[1] = (n % 255) as u8;
+                    px[2] = ((i as u32) % 255) as u8;
+                    px[3] = 255;
+                }
+                n += 1;
+                let ev = CaptureEvent::Frame { frame: CaptureFrame::Raw { width, height, bgra: Bytes::from(bgra) }, width, height };
+                if tx.try_send(ev).is_err() {
+                    let _ = rx_drain(&tx);
+                }
+                std::thread::sleep(Duration::from_millis((1000 / fps.max(1)) as u64));
+            }
+        });
+        Ok((Box::new(TestSession { stop }), rx))
+    }
+    fn permission_granted(&self) -> bool {
+        true
+    }
+    fn request_permission(&self) {}
+}
+
+fn rx_drain<T>(_tx: &crossbeam_channel::Sender<T>) -> Option<()> {
+    None
+}
+
+/// Records everything injected so the test can assert input actually arrived.
+#[derive(Default)]
+struct TestInjector {
+    events: parking_lot::Mutex<Vec<InputEvent>>,
+}
+impl Injector for TestInjector {
+    fn inject(&self, ev: &InputEvent, _target: Target) -> stream_capture::Result<()> {
+        self.events.lock().push(ev.clone());
+        Ok(())
+    }
+    fn permission_granted(&self) -> bool {
+        true
+    }
+    fn request_permission(&self) {}
+}
+
+struct TestSurfaces;
+impl Surfaces for TestSurfaces {
+    fn displays(&self) -> stream_capture::Result<Vec<DisplayInfo>> {
+        Ok(vec![DisplayInfo {
+            id: SurfaceId(1),
+            name: "Test Display".into(),
+            width: 1280,
+            height: 800,
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            refresh_hz: 60,
+            primary: true,
+        }])
+    }
+    fn windows(&self) -> stream_capture::Result<Vec<WindowInfo>> {
+        Ok(vec![])
+    }
+    fn apps(&self) -> stream_capture::Result<Vec<AppInfo>> {
+        Ok(vec![])
+    }
+    fn launch_app(&self, _app_id: &str) -> stream_capture::Result<()> {
+        Err(CaptureError::Unsupported("test"))
+    }
+    fn focus_window(&self, _id: SurfaceId) -> stream_capture::Result<()> {
+        Ok(())
+    }
+}
+
+struct TestCursor;
+impl CursorSource for TestCursor {
+    fn start(&self) -> stream_capture::Result<crossbeam_channel::Receiver<CursorEvent>> {
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        Ok(rx)
+    }
+}
+
+#[derive(Default)]
+struct TestClipboard {
+    text: parking_lot::Mutex<Option<String>>,
+    count: AtomicU32,
+}
+impl Clipboard for TestClipboard {
+    fn read_text(&self) -> stream_capture::Result<Option<String>> {
+        Ok(self.text.lock().clone())
+    }
+    fn write_text(&self, s: &str) -> stream_capture::Result<()> {
+        *self.text.lock() = Some(s.to_string());
+        self.count.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn read_image_png(&self) -> stream_capture::Result<Option<Bytes>> {
+        Ok(None)
+    }
+    fn write_image_png(&self, _png: &[u8]) -> stream_capture::Result<()> {
+        Ok(())
+    }
+    fn change_count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed) as u64
+    }
+}
+
+/// A trivially-correct "encoder": it passes frames through with a fake NAL
+/// header. The point of this test is the *session*, not the codec; the real
+/// VideoToolbox encoder is exercised by the macOS backend.
+struct PassthroughEncoder {
+    settings: EncoderSettings,
+    frames: u32,
+}
+impl Encoder for PassthroughEncoder {
+    fn reconfigure(&mut self, settings: EncoderSettings) -> stream_video::Result<()> {
+        self.settings = settings;
+        Ok(())
+    }
+    fn encode(
+        &mut self,
+        frame: CaptureFrame,
+        frame_id: stream_protocol::FrameId,
+        echo: stream_protocol::EventId,
+        capture_ts_us: u32,
+        force_keyframe: bool,
+    ) -> stream_video::Result<Option<EncodedFrame>> {
+        let CaptureFrame::Raw { bgra, .. } = frame else {
+            return Err(stream_video::VideoError::Unsupported("test encoder takes raw frames"));
+        };
+        self.frames += 1;
+        // Compress trivially: sample the frame so packets stay datagram-sized.
+        let payload: Vec<u8> = bgra.iter().step_by(997).take(600).copied().collect();
+        let mut data = (payload.len() as u32).to_be_bytes().to_vec();
+        data.extend_from_slice(&payload);
+        Ok(Some(EncodedFrame {
+            frame_id,
+            keyframe: force_keyframe || self.frames == 1,
+            discardable: false,
+            echo,
+            capture_ts_us,
+            width: self.settings.width,
+            height: self.settings.height,
+            data: Bytes::from(data),
+            encode_us: 500,
+        }))
+    }
+    fn config(&self) -> Option<stream_protocol::video::CodecConfig> {
+        Some(stream_protocol::video::CodecConfig {
+            codec: stream_protocol::codec::VideoCodec::H264,
+            width: self.settings.width,
+            height: self.settings.height,
+            extradata: vec![1, 0x64, 0, 0x28],
+            fps_target: self.settings.fps,
+            annex_b: false,
+        })
+    }
+}
+
+fn test_encoder(settings: EncoderSettings) -> stream_video::Result<Box<dyn Encoder>> {
+    Ok(Box::new(PassthroughEncoder { settings, frames: 0 }))
+}
+
+/// Injector shared with the test so assertions can read what was injected.
+static INJECTED: std::sync::OnceLock<Arc<TestInjector>> = std::sync::OnceLock::new();
+
+fn test_platform() -> stream_capture::Result<HostPlatform> {
+    let injector = INJECTED.get_or_init(|| Arc::new(TestInjector::default())).clone();
+    Ok(HostPlatform {
+        capturer: Box::new(TestCapturer),
+        injector: Box::new(SharedInjector(injector)),
+        surfaces: Box::new(TestSurfaces),
+        cursor: Box::new(TestCursor),
+        clipboard: Box::new(TestClipboard::default()),
+        new_encoder: test_encoder,
+    })
+}
+
+struct SharedInjector(Arc<TestInjector>);
+impl Injector for SharedInjector {
+    fn inject(&self, ev: &InputEvent, target: Target) -> stream_capture::Result<()> {
+        self.0.inject(ev, target)
+    }
+    fn permission_granted(&self) -> bool {
+        true
+    }
+    fn request_permission(&self) {}
+}
+
+// ------------------------------------------------------------ the slice
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_once_connect_stream_input_reconnect() {
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_relay=debug,stream_clientcore=debug".into())).try_init();
+    stream_hostcore::session::set_platform_factory(test_platform);
+    let h = harness::Harness::start().await;
+
+    // 1. Host registers and shows a code; client pairs with it.
+    let code = h.host_start_pairing().await;
+    h.client_pair(&code).await;
+
+    // 2. Identities persisted on both sides.
+    assert_eq!(h.host_paired_devices().len(), 1, "host remembers the client");
+    assert_eq!(h.client_known_hosts().len(), 1, "client remembers the host");
+
+    // 3. Connect: signaling → link → Noise → Hello → StartDesktop → frames.
+    let io = h.client_connect().await;
+    let (mut video_rx, _cursor_rx, control) = io.split();
+
+    let mut got_config = false;
+    let mut frames = 0;
+    let mut first_frame_id = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while frames < 3 && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, video_rx.recv()).await {
+            Ok(Some(stream_clientcore::VideoFrameOut::Config { width, height, extradata, .. })) => {
+                assert_eq!((width, height), (1280, 800), "aspect-preserved fit of the test display");
+                assert!(!extradata.is_empty());
+                got_config = true;
+            }
+            Ok(Some(stream_clientcore::VideoFrameOut::Frame { frame_id, keyframe, data, .. })) => {
+                if frames == 0 {
+                    assert!(keyframe, "the first delivered frame must be a keyframe");
+                    first_frame_id = Some(frame_id);
+                }
+                assert!(!data.is_empty());
+                // Acknowledge like a real client so the host's pacing works.
+                control.ack_decoded(frame_id, 0, 1000);
+                control.ack_presented(frame_id, 0);
+                frames += 1;
+            }
+            Ok(Some(stream_clientcore::VideoFrameOut::Reset)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(got_config, "codec configuration must precede frames");
+    assert!(frames >= 3, "expected a live video stream, got {frames} frames");
+    assert!(first_frame_id.is_some());
+
+    // 4. Input reaches the host's injector.
+    let ev_id = control.send_input(InputEvent::Key { code: stream_input::hid::A, down: true, repeat: false, mods: Default::default() });
+    assert!(ev_id > 0);
+    control.send_input(InputEvent::MouseMove { x: 32767, y: 32767 });
+    let injected = harness::wait_for(Duration::from_secs(5), || {
+        let ev = INJECTED.get().unwrap().events.lock();
+        (ev.len() >= 2).then(|| ev.clone())
+    })
+    .await
+    .expect("input must reach the host");
+    assert!(
+        injected.iter().any(|e| matches!(e, InputEvent::Key { code, down: true, .. } if *code == stream_input::hid::A)),
+        "keystroke injected: {injected:?}"
+    );
+    assert!(injected.iter().any(|e| matches!(e, InputEvent::MouseMove { .. })), "pointer injected");
+
+    // 5. Diagnostics reflect a real session.
+    let stats = control.stats();
+    assert!(stats.link == "relayed" || stats.link == "direct", "link kind reported: {}", stats.link);
+    assert_eq!((stats.width, stats.height), (1280, 800));
+
+    // 6. Disconnect.
+    control.disconnect("test done");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // 7. Reconnect with no new pairing code — the whole point of pairing once.
+    let io2 = h.client_connect().await;
+    let (mut video_rx2, _c2, control2) = io2.split();
+    let got = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match video_rx2.recv().await {
+                Some(stream_clientcore::VideoFrameOut::Frame { frame_id, .. }) => return Some(frame_id),
+                Some(_) => continue,
+                None => return None,
+            }
+        }
+    })
+    .await
+    .expect("reconnect must produce video")
+    .expect("stream must not close");
+    let _ = got;
+    control2.disconnect("done");
+}
+
+mod harness;

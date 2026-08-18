@@ -1,0 +1,41 @@
+[package]
+name = "stream-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "stream_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stream-api"
+path = "src/main.rs"
+
+[dependencies]
+stream-protocol = { path = "../../crates/protocol" }
+stream-crypto = { path = "../../crates/crypto", default-features = false }
+stream-pairing = { path = "../../crates/pairing" }
+stream-svc = { path = "../../crates/svc" }
+stream-transport = { path = "../../crates/transport" }
+axum = { workspace = true }
+tower-http = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+thiserror = { workspace = true }
+rand = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+stream-pairing = { path = "../../crates/pairing" }
+futures = { workspace = true }

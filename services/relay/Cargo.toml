@@ -1,0 +1,36 @@
+[package]
+name = "stream-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "stream_relay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stream-relay"
+path = "src/main.rs"
+
+[dependencies]
+stream-protocol = { path = "../../crates/protocol" }
+stream-crypto = { path = "../../crates/crypto", default-features = false }
+stream-transport = { path = "../../crates/transport" }
+quinn = { workspace = true }
+rustls = { workspace = true }
+rcgen = { workspace = true }
+rustls-pki-types = "1"
+tokio = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+rustls-pemfile = "2"
+
+[dev-dependencies]
+rand = { workspace = true }

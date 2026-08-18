@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Tauri build output
+apps/*/src-tauri/target/
+apps/*/src-tauri/gen/
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.keystore
+# Rust core built into the app + UniFFI-generated bindings (regenerate with
+# scripts/build-android.sh; checking them in guarantees drift from the crate).
+apps/android-client/app/src/main/jniLibs/
+apps/android-client/app/src/main/java/uniffi/
+
+# Service state: SQLite databases, service identity key, relay certificates.
+# These are secrets or per-deployment state and must never be committed.
+/data/
+services/**/data/
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.der
+*.pem
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

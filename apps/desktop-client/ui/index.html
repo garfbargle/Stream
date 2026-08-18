@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stream</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Home -->
+  <main id="home" class="screen">
+    <header class="top">
+      <div class="brand">Stream</div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="computers">Computers</button>
+        <button class="tab" data-tab="apps" disabled title="Remote apps arrive with window sessions">Apps</button>
+        <button class="tab" data-tab="recent">Recent</button>
+      </nav>
+      <div class="spacer"></div>
+      <button id="add" class="primary">Add computer</button>
+    </header>
+
+    <section id="list" class="grid" aria-live="polite"></section>
+    <section id="recent-list" class="grid hidden"></section>
+
+    <div id="empty" class="empty hidden">
+      <p>No computers yet.</p>
+      <p class="dim">Install the Stream Host on a computer, then press <b>Add computer</b> and type the six-digit code it shows.</p>
+    </div>
+
+    <footer class="status"><span id="statusline" class="dim"></span></footer>
+  </main>
+
+  <!-- Pairing dialog -->
+  <dialog id="pairing">
+    <form method="dialog" id="pair-form">
+      <h2>Add computer</h2>
+      <p class="dim">Type the six digits shown on the computer you're adding.</p>
+      <div id="code" class="code" role="group" aria-label="pairing code">
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+        <input inputmode="numeric" maxlength="1" autocomplete="off" />
+      </div>
+      <p id="pair-error" class="error"></p>
+      <menu>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button id="pair-go" value="default" class="primary" disabled>Pair</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Session -->
+  <main id="session" class="screen hidden">
+    <div id="viewport">
+      <canvas id="screen-canvas"></canvas>
+      <canvas id="cursor-canvas"></canvas>
+      <div id="connecting" class="connecting"><div class="pulse"></div><span id="connecting-text">Connecting…</span></div>
+    </div>
+    <div id="toolbar" class="toolbar" data-open="false">
+      <button id="tb-toggle" title="Toolbar (Ctrl+Alt+T)">⌃</button>
+      <div class="tools">
+        <span id="tb-name" class="dim"></span>
+        <button id="tb-stats" title="Diagnostics (Ctrl+Alt+D)">Stats</button>
+        <button id="tb-fullscreen" title="Fullscreen (Ctrl+Alt+F)">Fullscreen</button>
+        <button id="tb-capture" title="Capture pointer (Ctrl+Alt+P releases)">Capture pointer</button>
+        <button id="tb-cad" title="Send Ctrl+Alt+Delete">Ctrl·Alt·Del</button>
+        <button id="tb-disconnect" class="danger" title="Disconnect (Ctrl+Alt+Q)">Disconnect</button>
+      </div>
+    </div>
+    <div id="stats" class="stats hidden" aria-live="off"></div>
+  </main>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

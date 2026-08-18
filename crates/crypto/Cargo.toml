@@ -1,0 +1,36 @@
+[package]
+name = "stream-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+snow = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+curve25519-dalek = "4"
+spake2 = "0.4"
+chacha20poly1305 = { workspace = true }
+blake3 = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+rand_core = { workspace = true }
+zeroize = { workspace = true }
+subtle = { workspace = true }
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+base64 = { workspace = true }
+parking_lot = { workspace = true }
+keyring = { workspace = true, optional = true }
+directories = { workspace = true, optional = true }
+
+[features]
+default = ["os-keystore"]
+os-keystore = ["dep:keyring", "dep:directories"]
+
+[dev-dependencies]
+proptest = { workspace = true }

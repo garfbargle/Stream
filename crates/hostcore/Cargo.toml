@@ -1,0 +1,44 @@
+[package]
+name = "stream-hostcore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+stream-crypto = { path = "../crypto" }
+stream-pairing = { path = "../pairing" }
+stream-transport = { path = "../transport" }
+stream-session = { path = "../session" }
+stream-video = { path = "../video" }
+stream-input = { path = "../input" }
+stream-capture = { path = "../capture" }
+stream-diagnostics = { path = "../diagnostics" }
+stream-svc = { path = "../svc" }
+tokio = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam-channel = { workspace = true }
+tracing-subscriber = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+directories = { workspace = true }
+base64 = { workspace = true }
+rustls-pki-types = "1"
+
+[dev-dependencies]
+stream-api = { path = "../../services/api" }
+stream-relay = { path = "../../services/relay" }
+stream-clientcore = { path = "../clientcore" }
+stream-pairing = { path = "../pairing" }
+stream-input = { path = "../input" }
+axum = { workspace = true }
+quinn = { workspace = true }
+rustls-pki-types = "1"
+rcgen = { workspace = true }
+rand = { workspace = true }
+crossbeam-channel = { workspace = true }
+tracing-subscriber = { workspace = true }

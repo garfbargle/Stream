@@ -1,0 +1,10 @@
+[package]
+name = "stream-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+parking_lot = { workspace = true }
+serde = { workspace = true }

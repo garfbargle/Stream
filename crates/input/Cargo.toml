@@ -1,0 +1,10 @@
+[package]
+name = "stream-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,30 @@
+[package]
+name = "stream-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stream-protocol = { path = "../protocol" }
+stream-video = { path = "../video" }
+stream-input = { path = "../input" }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSScreen", "NSEvent", "NSCursor", "NSApplication", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-screen-capture-kit = { version = "0.3", features = ["SCStream", "SCShareableContent", "SCError", "block2", "dispatch2", "objc2-core-media", "objc2-core-graphics", "libc"] }
+objc2-core-media = { version = "0.3", features = ["CMSampleBuffer", "CMFormatDescription", "CMBlockBuffer", "CMBase", "CMTime", "CMSync", "CMAttachment", "objc2-core-video", "objc2"] }
+objc2-core-video = { version = "0.3", features = ["CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVBase", "CVReturn", "CVPixelBufferPool"] }
+objc2-video-toolbox = { version = "0.3", features = ["VTCompressionSession", "VTCompressionProperties", "VTErrors", "VTSession", "VTBase", "objc2-core-media", "objc2-core-video"] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFDictionary", "CFArray", "CFString", "CFNumber", "CFData", "CFBase", "objc2"] }
+objc2-core-graphics = { version = "0.3", features = ["CGEvent", "CGEventTypes", "CGEventSource", "CGDirectDisplay", "CGDisplayConfiguration", "CGWindow", "CGWindowLevel", "CGError", "libc"] }
+block2 = "0.6"
+dispatch2 = "0.3"
+
+[dev-dependencies]

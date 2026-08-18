@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Stream Host</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">Stream Host</div>
+      <span id="presence" class="badge offline">offline</span>
+    </header>
+
+    <section id="perm-banner" class="banner hidden">
+      <div>
+        <b>Permissions needed</b>
+        <p class="dim" id="perm-text"></p>
+      </div>
+      <button id="perm-fix" class="primary small">Grant</button>
+    </section>
+
+    <section class="pairing">
+      <div id="code-idle">
+        <p class="dim">Add a device by showing it a one-time code.</p>
+        <button id="new-code" class="primary">Show pairing code</button>
+      </div>
+      <div id="code-active" class="hidden">
+        <div id="code-display" class="code-display"></div>
+        <p class="dim"><span id="code-timer"></span> — enter this on the device you're adding</p>
+        <button id="code-cancel" class="ghost small">Cancel</button>
+      </div>
+    </section>
+
+    <section id="approval" class="banner hidden">
+      <div>
+        <b id="approval-name"></b>
+        <p class="dim">wants to pair with this computer</p>
+      </div>
+      <div class="row">
+        <button id="approve" class="primary small">Allow</button>
+        <button id="decline" class="ghost small">Decline</button>
+      </div>
+    </section>
+
+    <section class="devices">
+      <h2>Paired devices</h2>
+      <ul id="device-list"></ul>
+      <p id="no-devices" class="dim">Nothing paired yet.</p>
+    </section>
+
+    <footer>
+      <label class="check"><input type="checkbox" id="autostart" /> Start automatically at login</label>
+      <span id="statusline" class="dim"></span>
+    </footer>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
