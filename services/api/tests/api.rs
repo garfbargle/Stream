@@ -2,7 +2,6 @@
 //! the pairing mailbox (with a real PAKE transaction through it), presence,
 //! and signaling authorization.
 
-use std::sync::Arc;
 use std::time::Duration;
 use stream_crypto::token::DeviceAuth;
 use stream_crypto::Identity;

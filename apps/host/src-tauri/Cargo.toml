@@ -23,4 +23,7 @@ tracing-subscriber = { workspace = true }
 
 [lib]
 name = "stream_host_app"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only app: an rlib for the binary is all that is needed. The Tauri
+# template also emits staticlib/cdylib for iOS/Android, and each of those
+# statically links the whole dependency tree again (~0.5 GB per app in debug).
+crate-type = ["rlib"]
