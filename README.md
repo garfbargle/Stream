@@ -81,6 +81,27 @@ The ones that encode the product's non-negotiables:
 * `services/api/tests/api.rs` — a real PAKE pairing driven through the service mailbox, plus signaling authorization.
 * `services/relay/tests/relay.rs` — relayed streams and datagrams, forged/expired/duplicate grant rejection.
 
+## Android releases
+
+The Android client is distributed through Library with **managed signing**: no production
+signing key lives in this repository. `assembleRelease` deliberately produces an unsigned
+APK, and [`.library.json`](.library.json) declares the package name Library signs under.
+
+Every push to `main` runs [`Build Library APK`](.github/workflows/library-apk.yml), which
+builds the Rust core for `arm64-v8a`, assembles the unsigned release APK, verifies it
+carries no signature, and uploads it as the artifact `library-unsigned-apk`. Library reads
+that artifact from the successful run, signs those exact bytes, and publishes the signed
+GitHub Release; the catalog refreshes from the release webhook.
+
+To cut a release, bump `versionCode` (and `versionName`) in
+[`apps/android-client/app/build.gradle.kts`](apps/android-client/app/build.gradle.kts) —
+Library rejects a version that does not increase over the published one — and merge to
+`main`. Locally the same build is:
+
+```bash
+scripts/build-android.sh assembleRelease
+```
+
 ## Design in one paragraph
 
 Every logical channel — control, input, keyboard, clipboard, video, audio, file, diagnostics, cursor, acks — is an independent QUIC stream or datagram flow with its own queue policy, so input never waits behind a video frame. Video is freshness-first: bounded queues everywhere, stale frames dropped rather than delivered late. The client acknowledges frames at received/decoded/**presented**, so the host knows what was actually seen, and every frame carries an echo of the last input it reflects, which yields a true input-to-photon *interaction latency* metric separate from ping. Sessions are end-to-end encrypted with Noise between paired device identities; the relay forwards opaque ciphertext and could not decrypt if it wanted to.

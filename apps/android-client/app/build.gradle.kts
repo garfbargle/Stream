@@ -12,12 +12,17 @@ android {
         applicationId = "com.stream.client"
         minSdk = 29 // pointer capture, MediaCodec low-latency, DeX targets are all ≥ 29
         targetSdk = 35
+        // Library rejects a release whose versionCode does not increase over the
+        // currently published one — bump this with every release.
         versionCode = 1
         versionName = "0.1.0"
     }
 
     buildTypes {
         release {
+            // No signingConfig on purpose: `assembleRelease` must produce
+            // app-release-unsigned.apk, which Library signs and publishes.
+            // Never add a production key here (see .library.json).
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

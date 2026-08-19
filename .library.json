@@ -1,0 +1,13 @@
+{
+  "name": "Stream",
+  "tagline": "Use your computer from your phone.",
+  "description": "Low-latency remote computing. Install a host on a computer, pair it once with a six-digit code, and use that computer from Android — tuned for a Galaxy Z Fold in DeX with a real keyboard and mouse. Video, input, and control all run over an end-to-end encrypted QUIC session, direct when hole punching succeeds and through an opaque relay when it does not.",
+  "category": "Utilities",
+  "featured": false,
+  "sourceVisible": true,
+  "provenance": "library-managed",
+  "managedSigning": {
+    "packageName": "com.stream.client",
+    "tagPrefix": "v"
+  }
+}
