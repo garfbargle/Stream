@@ -133,12 +133,18 @@ pub async fn handle_connection(conn: quinn::Connection, registry: Arc<Registry>,
     tracing::debug!(session = %&session_key[..8], role = ?grant.role, "attached");
 
     // Wait for the counterpart. Guards are never held across an await point.
+    // The `Notified` future is created *before* the check: `notify_waiters`
+    // only wakes futures that already exist, so checking first would let a
+    // counterpart that attaches in between go unnoticed for all of PEER_WAIT.
     let has_both = || pending.host.lock().is_some() && pending.client.lock().is_some();
+    let notified = pending.ready.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     let both_ready = if has_both() {
         pending.ready.notify_waiters();
         true
     } else {
-        let waited = tokio::time::timeout(PEER_WAIT, pending.ready.notified()).await.is_ok();
+        let waited = tokio::time::timeout(PEER_WAIT, notified).await.is_ok();
         waited || has_both()
     };
     if !both_ready {

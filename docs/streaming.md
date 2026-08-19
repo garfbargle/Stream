@@ -57,6 +57,12 @@ No periodic keyframes at steady state (`MaxKeyFrameInterval` effectively ∞). K
 
 H.264 hardware end-to-end: VideoToolbox encode (macOS host) → AVCC length-prefixed NALs + avcC extradata → WebCodecs `VideoDecoder` (desktop clients) / MediaCodec low-latency mode (Android). Codec negotiation is capability-ordered by the host, so H.265/AV1 arrive by adding encoder/decoder implementations and listing them — no protocol change.
 
+## Bulk traffic (file transfer) — design requirement
+
+Stream priorities order what has *not yet been sent*. Once QUIC hands packets to the socket they are FIFO, so an interactive packet waits behind every bulk byte already in the pipe: measured on loopback, an unpaced 64 KB-chunk file stream on the same connection costs keystrokes ~45 ms (p50–p90) against ~65 µs with video alone; shrinking the QUIC stream window from 1.25 MB to 256 KB brings it to ~3 ms, i.e. delay = bulk bytes in flight ÷ pipe rate. Video is unaffected because it is datagrams with a 128 KB ceiling and freshness drops.
+
+Therefore, when file transfer is wired, bulk streams must be **paced at the application layer** so bytes in flight stay ≤ delivery rate × a few milliseconds (a delay-based bulk lane), or run on a separate QUIC connection. A small static window is not the answer: it would cap WAN throughput at window ÷ RTT while still allowing tens of ms of queueing on slow links. `crates/transport/tests/congestion.rs::keyboard_survives_video_and_file_congestion` pins the current measured bound (p90 < 100 ms, never lost or reordered) and should tighten to the interactive budget when pacing lands.
+
 ## Cursor
 
 Server cursor is excluded from capture; the client renders the pointer from Cursor-channel updates (position coalesced to newest; shapes cached by id). Pointer feedback therefore has network latency but zero video-pipeline latency — under pointer capture the local pointer is hidden and the remote cursor (rendered by the host into its own UI state) is authoritative. The `interaction_ms` metric is the honest measure of how far ahead the local cursor runs.

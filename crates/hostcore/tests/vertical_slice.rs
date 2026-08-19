@@ -311,9 +311,10 @@ async fn pair_once_connect_stream_input_reconnect() {
     );
     assert!(injected.iter().any(|e| matches!(e, InputEvent::MouseMove { .. })), "pointer injected");
 
-    // 5. Diagnostics reflect a real session.
+    // 5. Diagnostics reflect a real session. Both peers bind loopback in the
+    //    harness, so the direct path is always available and always preferred.
     let stats = control.stats();
-    assert!(stats.link == "relayed" || stats.link == "direct", "link kind reported: {}", stats.link);
+    assert_eq!(stats.link, "direct", "loopback peers must take the direct path");
     assert_eq!((stats.width, stats.height), (1280, 800));
 
     // 6. Disconnect.
@@ -337,6 +338,40 @@ async fn pair_once_connect_stream_input_reconnect() {
     .expect("stream must not close");
     let _ = got;
     control2.disconnect("done");
+}
+
+/// The same slice with direct links disabled on both sides: the session must
+/// run through the relay (opaque forwarding, E2E-encrypted) and still stream
+/// and reconnect. This is the path a hostile NAT forces in production.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_only_session_streams_and_reconnects() {
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_relay=debug,stream_clientcore=debug".into())).try_init();
+    stream_hostcore::session::set_platform_factory(test_platform);
+    let h = harness::Harness::start_with(harness::Options { allow_direct: false }).await;
+    let code = h.host_start_pairing().await;
+    h.client_pair(&code).await;
+
+    for round in 0..2 {
+        let io = h.client_connect().await;
+        let (mut video_rx, _cursor_rx, control) = io.split();
+        let mut frames = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while frames < 3 {
+            match tokio::time::timeout_at(deadline, video_rx.recv()).await {
+                Ok(Some(stream_clientcore::VideoFrameOut::Frame { frame_id, .. })) => {
+                    control.ack_decoded(frame_id, 0, 1000);
+                    control.ack_presented(frame_id, 0);
+                    frames += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        assert!(frames >= 3, "round {round}: expected video over the relay, got {frames} frames");
+        assert_eq!(control.stats().link, "relayed", "round {round}: session must be relayed when direct is disabled");
+        control.disconnect("relay round done");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 }
 
 mod harness;

@@ -53,14 +53,21 @@ Everything below builds; `cargo test -p <crate>` passes per-crate.
 
 ## Where to pick up
 
-- `cargo test --workspace` had not completed a clean full run in one go (individual suites pass;
-  it is slow — several QUIC/timing integration tests). Run it, fix any flakes, make it green.
-- `crates/hostcore/src/session.rs` has debug `tracing` left from the last debugging pass; tidy.
+- `cargo test --workspace` is green and repeatable (~45 s). Two flakes were found and fixed:
+  the transport congestion tests measured each other's CPU floods (now serialised), and the
+  vertical slice raced direct punching over the Mac's own `en0` address, where a network-extension
+  firewall (LuLu) stalls new UDP flows — the harness now binds loopback (`bind` is a real config
+  option), and a relay-only slice test (`allow_direct: false`) keeps the relayed path covered.
+  Along the way: non-chosen links were never closed (`transport::adopt`, now fixed + tested), the
+  relay could miss its peer-ready notification (fixed), and handshake waits now abort on link loss.
+- **Before wiring file transfer**, read docs/streaming.md "Bulk traffic": an unpaced bulk stream
+  costs input ~45 ms on loopback (kernel FIFO ahead of input); bulk must be paced (in-flight ≤ rate
+  × few ms) or moved to its own connection. Also: the per-channel AEAD sequence check is strict per
+  *channel*, so concurrent File streams would need per-stream sequence spaces.
 - Not yet implemented (deliberately, and marked as such — no fakes): Windows and Linux capture/inject
   backends (`crates/capture/src/platform/mod.rs` returns `Unsupported`), host audio capture
   (`crates/hostcore/src/audio.rs`, hosts advertise `audio: false`), file transfer wiring (protocol +
-  channel exist), remote-app window sessions beyond capture targets (`docs/remote-apps.md`),
-  `docs/platform-notes.md`.
+  channel exist), remote-app window sessions beyond capture targets (`docs/remote-apps.md`).
 - Android: `scripts/build-android.sh` (needs `cargo-ndk`, installed) builds the .so + regenerates
   UniFFI bindings + assembles the APK; it has not been run on a device yet.
 

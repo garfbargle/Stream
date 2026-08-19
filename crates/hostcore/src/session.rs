@@ -76,9 +76,12 @@ impl HostSession {
         let grant = stream_svc::presence::decode_grant(&grant_b64).map_err(HostError::Svc)?;
 
         // One UDP endpoint for both punching and relay dialing.
-        let ep = stream_transport::endpoint::peer_endpoint("0.0.0.0:0".parse().unwrap())?;
-        let port = ep.local_addr()?.port();
-        let my_candidates = Candidates { addrs: stream_transport::direct::local_candidates(port), reflexive: None };
+        let ep = stream_transport::endpoint::peer_endpoint(host.config.bind)?;
+        let my_candidates = if host.config.allow_direct {
+            Candidates { addrs: stream_transport::direct::candidates_for(ep.local_addr()?), reflexive: None }
+        } else {
+            Candidates::default()
+        };
 
         // Answer with our candidates so the client can punch toward us.
         let _ = presence_tx
@@ -102,7 +105,7 @@ impl HostSession {
             .map_err(|_| HostError::Other(format!("bad relay addr {}", relay.addr)))?;
 
         let (cand_tx, cand_rx) = mpsc::channel::<LinkCandidate>(2);
-        {
+        if host.config.allow_direct {
             let ep = ep.clone();
             let tx = cand_tx.clone();
             tokio::spawn(async move {
@@ -143,7 +146,7 @@ impl HostSession {
         let mut hs = Handshake::new(HandshakeRole::Responder, &host.identity, Some(&client.public), sid)?;
         hs.read_message(&m1)?;
         link.send(ChannelId::Handshake, hs.write_message()?.into())?;
-        let m3 = recv_timeout(&mut handshake_rx, Duration::from_secs(10)).await?;
+        let m3 = recv_timeout(&link, &mut handshake_rx, Duration::from_secs(10)).await?;
         hs.read_message(&m3)?;
         let keys = hs.finish()?; // verifies the peer static == paired identity
         link.secure(ChannelKeys::derive(&keys));
@@ -167,11 +170,16 @@ fn rustls_der(v: Vec<u8>) -> rustls_pki_types::CertificateDer<'static> {
     rustls_pki_types::CertificateDer::from(v)
 }
 
-async fn recv_timeout(rx: &mut mpsc::Receiver<Bytes>, d: Duration) -> Result<Bytes> {
-    tokio::time::timeout(d, rx.recv())
-        .await
-        .map_err(|_| HostError::Other("handshake timeout".into()))?
-        .ok_or_else(|| HostError::Other("link closed during handshake".into()))
+/// Wait for the next message on `rx`, giving up on timeout or as soon as the
+/// link itself dies (a per-channel receiver stays open while the `Link` is
+/// alive, so it alone would not notice a dead connection until the timeout).
+async fn recv_timeout(link: &Link, rx: &mut mpsc::Receiver<Bytes>, d: Duration) -> Result<Bytes> {
+    tokio::select! {
+        r = tokio::time::timeout(d, rx.recv()) => r
+            .map_err(|_| HostError::Other("handshake timeout".into()))?
+            .ok_or_else(|| HostError::Other("link closed during handshake".into())),
+        e = link.closed() => Err(HostError::Other(format!("link closed during handshake: {e}"))),
+    }
 }
 
 /// Everything after authentication: negotiation + serving until close.
@@ -182,7 +190,7 @@ async fn drive_session(host: Arc<Host>, link: Arc<Link>, mut close_rx: mpsc::Rec
         .take_receiver(ChannelId::Control)
         .ok_or_else(|| HostError::Other("control channel taken".into()))?;
     // ---- negotiate
-    let hello = stream_protocol::from_cbor::<ControlMessage>(&recv_timeout(&mut control_rx, Duration::from_secs(10)).await?)?;
+    let hello = stream_protocol::from_cbor::<ControlMessage>(&recv_timeout(&link, &mut control_rx, Duration::from_secs(10)).await?)?;
     let (client_caps, client_name) = match hello {
         ControlMessage::Hello { version, min_version, caps, name, .. } => {
             let v = stream_protocol::negotiate_version(min_version, version)?;

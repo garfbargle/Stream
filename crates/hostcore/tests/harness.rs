@@ -21,8 +21,26 @@ pub struct Harness {
     pub host_device_id: String,
 }
 
+/// Knobs for a harness run.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Let both peers try a direct (hole-punched) link. `false` forces every
+    /// session through the relay.
+    pub allow_direct: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { allow_direct: true }
+    }
+}
+
 impl Harness {
     pub async fn start() -> Self {
+        Self::start_with(Options::default()).await
+    }
+
+    pub async fn start_with(opts: Options) -> Self {
         let dir = std::env::temp_dir().join(format!("stream-slice-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -54,6 +72,12 @@ impl Harness {
                 device_name: "Test Studio".into(),
                 data_dir: dir.join("host"),
                 require_pairing_approval: false,
+                // Loopback, not the LAN address: on macOS a content-filter
+                // network extension can hold new UDP flows through the
+                // machine's own interface address for seconds (see
+                // docs/platform-notes.md), which is environment, not Stream.
+                bind: "127.0.0.1:0".parse().unwrap(),
+                allow_direct: opts.allow_direct,
             },
             rand::random(),
             host_ev_tx,
@@ -65,7 +89,7 @@ impl Harness {
         // --- client
         let (client_ev_tx, client_ev_rx) = mpsc::channel(64);
         let client = Client::with_seed(
-            ClientConfig { api_base, device_name: "Test Fold".into(), data_dir: dir.join("client") },
+            ClientConfig { api_base, device_name: "Test Fold".into(), data_dir: dir.join("client"), bind: "127.0.0.1:0".parse().unwrap(), allow_direct: opts.allow_direct },
             rand::random(),
             client_ev_tx,
         )

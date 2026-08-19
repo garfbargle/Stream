@@ -211,9 +211,13 @@ impl ClientSession {
             .ok_or_else(|| ClientError::Other("not paired with this computer".into()))?;
 
         // 1. Endpoint + candidates.
-        let ep = stream_transport::endpoint::peer_endpoint("0.0.0.0:0".parse().unwrap())?;
-        let port = ep.local_addr().map_err(stream_transport::TransportError::Io)?.port();
-        let candidates = Candidates { addrs: stream_transport::direct::local_candidates(port), reflexive: None };
+        let ep = stream_transport::endpoint::peer_endpoint(client.config.bind)?;
+        let local = ep.local_addr().map_err(stream_transport::TransportError::Io)?;
+        let candidates = if client.config.allow_direct {
+            Candidates { addrs: stream_transport::direct::candidates_for(local), reflexive: None }
+        } else {
+            Candidates::default()
+        };
 
         // 2. Signal.
         let created = client.api.session_create(&stream_svc::SessionCreateRequest { host: device_hex.into(), candidates }).await?;
@@ -252,7 +256,7 @@ impl ClientSession {
             .map_err(|_| ClientError::Other(format!("bad relay addr {}", created.relay.addr)))?;
 
         let (cand_tx, cand_rx) = tokio::sync::mpsc::channel::<LinkCandidate>(2);
-        {
+        if client.config.allow_direct {
             let ep = ep.clone();
             let tx = cand_tx.clone();
             tokio::spawn(async move {
@@ -295,7 +299,7 @@ impl ClientSession {
             .ok_or_else(|| ClientError::Other("handshake channel taken".into()))?;
         let mut hs = Handshake::new(HandshakeRole::Initiator, &client.identity, Some(&host.public), sid)?;
         link.send(ChannelId::Handshake, hs.write_message()?.into())?;
-        let m2 = recv_timeout(&mut handshake_rx, Duration::from_secs(10)).await?;
+        let m2 = recv_timeout(&link, &mut handshake_rx, Duration::from_secs(10)).await?;
         hs.read_message(&m2)?;
         link.send(ChannelId::Handshake, hs.write_message()?.into())?;
         let keys = hs.finish()?;
@@ -314,7 +318,7 @@ impl ClientSession {
             name: client.config.device_name.clone(),
         };
         link.send(ChannelId::Control, stream_protocol::to_cbor(&hello).into())?;
-        let ack = stream_protocol::from_cbor::<ControlMessage>(&recv_timeout(&mut control_rx, Duration::from_secs(10)).await?)?;
+        let ack = stream_protocol::from_cbor::<ControlMessage>(&recv_timeout(&link, &mut control_rx, Duration::from_secs(10)).await?)?;
         let negotiated = match ack {
             ControlMessage::HelloAck { negotiated, .. } => negotiated,
             ControlMessage::Reject { reason } => return Err(ClientError::Other(reason)),
@@ -374,11 +378,16 @@ impl ClientSession {
     }
 }
 
-async fn recv_timeout(rx: &mut mpsc::Receiver<Bytes>, d: Duration) -> Result<Bytes> {
-    tokio::time::timeout(d, rx.recv())
-        .await
-        .map_err(|_| ClientError::Other("timeout".into()))?
-        .ok_or_else(|| ClientError::Other("link closed".into()))
+/// Wait for the next message on `rx`, giving up on timeout or as soon as the
+/// link itself dies (a per-channel receiver stays open while the `Link` is
+/// alive, so it alone would not notice a dead connection until the timeout).
+async fn recv_timeout(link: &Link, rx: &mut mpsc::Receiver<Bytes>, d: Duration) -> Result<Bytes> {
+    tokio::select! {
+        r = tokio::time::timeout(d, rx.recv()) => r
+            .map_err(|_| ClientError::Other("timeout".into()))?
+            .ok_or_else(|| ClientError::Other("link closed".into())),
+        e = link.closed() => Err(ClientError::Other(format!("link closed: {e}"))),
+    }
 }
 
 /// Video: reliable stream carries Config/Reset; datagrams carry packets.

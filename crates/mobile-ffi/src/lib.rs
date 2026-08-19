@@ -81,7 +81,7 @@ impl MobileClient {
         let seed: [u8; 32] = seed.try_into().map_err(|_| MobileError::Failed { msg: "seed must be 32 bytes".into() })?;
         let _guard = rt().enter();
         let (ev_tx, mut ev_rx) = mpsc::channel(64);
-        let config = ClientConfig { api_base, device_name, data_dir: data_dir.into() };
+        let config = ClientConfig { api_base, device_name, data_dir: data_dir.into(), bind: ClientConfig::default_bind(), allow_direct: true };
         let client = Client::with_seed(config, seed, ev_tx)?;
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
         rt().spawn(client.clone().run(cmd_rx));

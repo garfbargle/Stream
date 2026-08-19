@@ -68,7 +68,7 @@ pub async fn start(app: AppHandle, state: State<'_, AppState>) -> Result<String,
         return Ok(c.device_id().to_hex());
     }
     let dirs = directories::ProjectDirs::from("com", "stream", "client").ok_or("no data dir")?;
-    let config = ClientConfig { api_base: api_base(), device_name: device_name(), data_dir: dirs.data_local_dir().to_path_buf() };
+    let config = ClientConfig { api_base: api_base(), device_name: device_name(), data_dir: dirs.data_local_dir().to_path_buf(), bind: ClientConfig::default_bind(), allow_direct: true };
     let (ev_tx, mut ev_rx) = mpsc::channel(64);
     let client = Client::new(config, ev_tx).map_err(|e| e.to_string())?;
     let (cmd_tx, cmd_rx) = mpsc::channel(16);

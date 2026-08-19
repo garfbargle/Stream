@@ -17,6 +17,20 @@ pub struct ClientConfig {
     pub api_base: String,
     pub device_name: String,
     pub data_dir: PathBuf,
+    /// Address the peer-link UDP socket binds to. `0.0.0.0:0` (the default)
+    /// uses every interface and advertises them all as direct candidates; a
+    /// specific address restricts both the socket and the candidates to it.
+    pub bind: std::net::SocketAddr,
+    /// Attempt direct (hole-punched) links. `false` = relay only: no local
+    /// addresses are advertised and no punching happens.
+    pub allow_direct: bool,
+}
+
+impl ClientConfig {
+    /// The default peer-link bind: every interface, ephemeral port.
+    pub fn default_bind() -> std::net::SocketAddr {
+        "0.0.0.0:0".parse().unwrap()
+    }
 }
 
 /// A computer as shown in the UI: pairing info merged with presence.

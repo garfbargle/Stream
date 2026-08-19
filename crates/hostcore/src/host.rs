@@ -23,9 +23,21 @@ pub struct HostConfig {
     pub data_dir: PathBuf,
     /// Show a local approval prompt before completing a pairing.
     pub require_pairing_approval: bool,
+    /// Address the peer-link UDP socket binds to. `0.0.0.0:0` (the default)
+    /// uses every interface and advertises them all as direct candidates; a
+    /// specific address restricts both the socket and the candidates to it.
+    pub bind: std::net::SocketAddr,
+    /// Attempt direct (hole-punched) links. `false` = relay only: no local
+    /// addresses are advertised and no punching happens — for networks where
+    /// revealing interface addresses is unwanted or punching is known futile.
+    pub allow_direct: bool,
 }
 
 impl HostConfig {
+    /// The default peer-link bind: every interface, ephemeral port.
+    pub fn default_bind() -> std::net::SocketAddr {
+        "0.0.0.0:0".parse().unwrap()
+    }
     pub fn platform() -> &'static str {
         if cfg!(target_os = "macos") {
             "macos"

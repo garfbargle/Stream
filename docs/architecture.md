@@ -35,7 +35,7 @@ services/api    device · pairing · presence · signaling  (HTTP + WebSocket)
 services/relay  opaque QUIC stream/datagram forwarding
 ```
 
-Path selection is asymmetric on purpose: the client chooses (preferring direct within a short grace period) and the host adopts whichever link carries the first handshake message. Both peers dial during punching, so without an explicit agreement step they can end up holding different links — connected, but mute. See `crates/transport/src/adopt.rs`.
+Path selection is asymmetric on purpose: the client chooses (preferring direct within a short grace period) and the host adopts whichever link carries the first handshake message. Both peers dial during punching, so without an explicit agreement step they can end up holding different links — connected, but mute. Every path that is not chosen — including one that finishes establishing after the choice — is closed explicitly, because a `Link` keeps its own connection alive. Either peer can be configured relay-only (`allow_direct: false`). See `crates/transport/src/adopt.rs`.
 
 Nothing above `transport` knows whether a link is direct or relayed. Nothing above `video` knows which codec is in use. Nothing in `pairing` knows about video.
 

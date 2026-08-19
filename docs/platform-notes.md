@@ -58,6 +58,12 @@ Tauri v2 shell; decode is WebCodecs `VideoDecoder` with `hardwareAcceleration: "
 * The Samsung `keepalive.density` and `multidisplay.keep_process_alive` manifest hints keep density and the process stable when docking/undocking.
 * Client shortcuts are `Ctrl+Alt+<key>` (quit, diagnostics, pointer release, toolbar) — chosen because remote applications rarely bind that combination, so we steal as little as possible from the remote OS.
 
+## Networking notes (all hosts and clients)
+
+* **Bind address & candidates.** The peer-link UDP socket binds to `HostConfig::bind` / `ClientConfig::bind` (default `0.0.0.0:0`). Direct candidates are derived from the bound address: a wildcard bind advertises every non-loopback, non-link-local interface; a specific bind advertises exactly that address. `allow_direct: false` turns a peer into relay-only — it advertises no candidates and never punches — for networks where exposing interface addresses is unwanted or punching is known to be futile.
+* **macOS content-filter extensions hold new UDP flows.** On a Mac running a network-extension firewall (observed with LuLu), a *new* UDP flow through the machine's own interface address can be stalled for 1–3 s and occasionally black-holed: `sendmsg` succeeds, nothing is delivered in either direction, then everything arrives in a burst — or never. Loopback flows are unaffected. Stream copes (candidates are dialled repeatedly, the relay is raced in parallel, handshake waits abort as soon as the link dies), but it shows up as "direct lost the race" or a one-off connect failure. The in-process integration harness binds `127.0.0.1` for exactly this reason; nothing in production code special-cases it.
+* **Losing paths are closed.** Both peers may end up with a direct *and* a relayed connection; whatever the client does not choose — including a path that finishes establishing after the choice — is closed explicitly (`transport::adopt`). A `Link` keeps its QUIC connection alive on its own (its tasks own the connection and keep-alives defeat the idle timeout), so a merely-dropped loser would otherwise linger for the whole session.
+
 ## Building
 
 ```bash

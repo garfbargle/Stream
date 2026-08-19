@@ -29,6 +29,19 @@ pub struct Candidates {
     pub reflexive: Option<SocketAddr>,
 }
 
+/// Candidate addresses at which a socket bound to `local` can be reached.
+///
+/// A wildcard bind advertises every usable interface; a specific bind
+/// advertises exactly that address (advertising other interfaces would hand
+/// the peer addresses the socket cannot receive on).
+pub fn candidates_for(local: SocketAddr) -> Vec<SocketAddr> {
+    if local.ip().is_unspecified() {
+        local_candidates(local.port())
+    } else {
+        vec![local]
+    }
+}
+
 /// Local candidate addresses for `port` on every usable interface.
 pub fn local_candidates(port: u16) -> Vec<SocketAddr> {
     let mut v = Vec::new();
