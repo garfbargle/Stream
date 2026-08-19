@@ -35,6 +35,14 @@ jobs:
       - name: Set up Rust for Android
         run: rustup target add aarch64-linux-android
 
+      # The host-side uniffi-bindgen binary links stream-crypto, whose keyring
+      # dependency uses the D-Bus secret service on Linux. Only the bindgen step
+      # needs this; the Android cross build does not.
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
