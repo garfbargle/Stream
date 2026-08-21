@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "stream-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-20",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // `scripts/install.sh` is bundled as text, so the installer and the service
+  // it points at always ship together.
+  "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
+
+  // One object holds the whole control plane: device records, pairing
+  // sessions, presence sockets, and signaling. They are a single consistent
+  // state machine — a pairing cannot be recorded without the devices that
+  // pairing is between, and `/v1/computers` is a join across all of them — and
+  // splitting them across objects would buy concurrency this workload does not
+  // need at the price of races it definitely does not need. Shard by client
+  // device id later if that ever stops being true.
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+
+  "vars": {
+    // Where `/dl/<target>` sends installers. Overridden per-environment.
+    "RELEASE_BASE": "https://github.com/c0di-org/stream/releases/latest/download"
+  },
+
+  "routes": [{ "pattern": "stream.c0di.com", "custom_domain": true }],
+  "workers_dev": true,
+  "observability": { "enabled": true }
+}

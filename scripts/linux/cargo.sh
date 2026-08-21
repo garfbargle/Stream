@@ -12,7 +12,16 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 docker build -q -t stream-build -f "$repo/scripts/linux/Dockerfile" "$repo/scripts/linux" >/dev/null
-exec docker run --rm \
+# Forward the variables that change what a run does, so callers can drive the
+# container the same way they would a local cargo.
+env_args=""
+for v in RUST_LOG RUST_BACKTRACE STREAM_WRITE_FIXTURES; do
+  eval "val=\${$v-}"
+  [ -n "$val" ] && env_args="$env_args -e $v=$val"
+done
+
+# shellcheck disable=SC2086
+exec docker run --rm $env_args \
   -v "$repo:/src" \
   -v stream-cargo-registry:/usr/local/cargo/registry \
   -v stream-cargo-git:/usr/local/cargo/git \

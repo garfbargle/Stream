@@ -39,3 +39,7 @@ services/**/data/
 /target-docker
 # Android container build tree (scripts/android/build.sh)
 /target-android
+
+# Node (services/edge)
+node_modules/
+.wrangler/
