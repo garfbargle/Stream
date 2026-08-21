@@ -374,4 +374,53 @@ async fn relay_only_session_streams_and_reconnects() {
     }
 }
 
+/// The onboarding path a phone with no computers actually takes: the *client*
+/// issues the code, the command carries it to a machine that has no host yet,
+/// and the host that runs it pairs itself and starts streaming — with nobody
+/// reading six digits off a screen and nobody approving anything locally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrollment_from_the_phone_pairs_and_streams() {
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_clientcore=debug".into())).try_init();
+    stream_hostcore::session::set_platform_factory(test_platform);
+    let h = harness::Harness::start().await;
+
+    // 1. The phone opens an enrollment and is handed a command to run.
+    let (code, command) = h.client_start_enrollment().await;
+    assert!(command.contains(&code), "the command must carry the code: {command}");
+    assert!(command.starts_with("curl -fsSL https://install.test/i"), "unexpected command: {command}");
+
+    // 2. That command runs on a computer, which claims the code. No six
+    //    digits are ever shown, and nothing prompts for approval.
+    h.host_claim_enrollment(&code).await;
+    assert_eq!(h.host_paired_devices().len(), 1, "host remembers the phone");
+    assert_eq!(h.client_known_hosts().len(), 1, "phone remembers the computer");
+
+    // 3. The pairing is a real one: the computer streams immediately, with no
+    //    further setup — which is the whole point of the flow.
+    let io = h.client_connect().await;
+    let (mut video_rx, _cursor, control) = io.split();
+    let mut frames = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while frames < 3 {
+        match tokio::time::timeout_at(deadline, video_rx.recv()).await {
+            Ok(Some(stream_clientcore::VideoFrameOut::Frame { frame_id, .. })) => {
+                control.ack_decoded(frame_id, 0, 1000);
+                control.ack_presented(frame_id, 0);
+                frames += 1;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(frames >= 3, "an enrolled computer must stream, got {frames} frames");
+
+    // 4. The code is spent: a second machine running the same command — a
+    //    copy-pasted command in a chat log, say — gets nowhere.
+    let reason = h.host_claim_enrollment_expecting_failure(&code).await;
+    assert!(!reason.is_empty(), "a refused claim must say why");
+    assert_eq!(h.client_known_hosts().len(), 1, "no second pairing appeared");
+
+    control.disconnect("done");
+}
+
 mod harness;

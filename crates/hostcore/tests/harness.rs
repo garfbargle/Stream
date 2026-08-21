@@ -137,6 +137,47 @@ impl Harness {
             .expect("host recorded the pairing");
     }
 
+    /// Open an enrollment from the client, as the phone's "Add computer" does.
+    /// Returns `(setup code, the install command the user would be shown)`.
+    pub async fn client_start_enrollment(&self) -> (String, String) {
+        self.client_cmd.send(ClientCommand::StartEnrollment).await.unwrap();
+        match self.wait_client(Duration::from_secs(10), |e| matches!(e, ClientEvent::EnrollmentOpened { .. } | ClientEvent::EnrollmentFailed(_))).await {
+            Some(ClientEvent::EnrollmentOpened { code, install, .. }) => (code, install.unix),
+            Some(ClientEvent::EnrollmentFailed(r)) => panic!("enrollment failed to open: {r}"),
+            other => panic!("expected an enrollment, got {other:?}"),
+        }
+    }
+
+    /// Stand in for the installed `stream-hostd` claiming the code it was
+    /// handed, and wait for both sides to record the pairing.
+    pub async fn host_claim_enrollment(&self, code: &str) {
+        self.host_cmd.send(HostCommand::ClaimEnrollment { code: code.to_string() }).await.unwrap();
+        match self
+            .wait_client(Duration::from_secs(20), |e| matches!(e, ClientEvent::Paired { .. } | ClientEvent::EnrollmentFailed(_)))
+            .await
+        {
+            Some(ClientEvent::Paired { .. }) => {}
+            Some(ClientEvent::EnrollmentFailed(r)) => panic!("enrollment failed: {r}"),
+            other => panic!("expected an enrollment result, got {other:?}"),
+        }
+        // Consume the host's own result too. Asserting it is the point, but it
+        // also leaves the host queue empty, so a later claim in the same test
+        // cannot read this pairing's event and think it succeeded.
+        match self.wait_host(Duration::from_secs(5), |e| matches!(e, HostEvent::Paired(_) | HostEvent::EnrollmentFailed { .. })).await {
+            Some(HostEvent::Paired(_)) => {}
+            other => panic!("host did not record the pairing: {other:?}"),
+        }
+    }
+
+    /// Claim a code expecting it to be refused; returns the reason.
+    pub async fn host_claim_enrollment_expecting_failure(&self, code: &str) -> String {
+        self.host_cmd.send(HostCommand::ClaimEnrollment { code: code.to_string() }).await.unwrap();
+        match self.wait_host(Duration::from_secs(20), |e| matches!(e, HostEvent::EnrollmentFailed { .. } | HostEvent::Paired(_))).await {
+            Some(HostEvent::EnrollmentFailed { message, .. }) => message,
+            other => panic!("expected the claim to be refused, got {other:?}"),
+        }
+    }
+
     pub fn host_paired_devices(&self) -> Vec<PairedDevice> {
         self.host.store.list()
     }
