@@ -1,6 +1,6 @@
 //! The `Client` orchestrator: identity, pairing, computers list, sessions.
 
-use crate::pairing::run_client_pairing;
+use crate::pairing::{run_client_enrollment, run_client_pairing};
 use crate::session::{ClientSession, SessionIo};
 use crate::{ClientError, Result};
 use std::path::PathBuf;
@@ -48,6 +48,12 @@ pub struct ComputerView {
 pub enum ClientCommand {
     /// Pair with the six-digit code the host shows.
     Pair { code: String },
+    /// Set up a computer that has no host on it yet: ask the service for an
+    /// enrollment, surface the install command, and wait for the computer to
+    /// run it. Replaces any enrollment already in flight.
+    StartEnrollment,
+    /// Abandon the enrollment in flight, voiding the command on screen.
+    CancelEnrollment,
     /// Connect to a paired computer; the shell receives a `SessionReady` event
     /// carrying the `SessionIo` it drives.
     Connect { device_id: String, max_width: u16, max_height: u16 },
@@ -62,6 +68,20 @@ pub enum ClientEvent {
     Computers(Vec<ComputerView>),
     Paired { host: PairedDevice },
     PairingFailed(String),
+    /// An enrollment is open: show `install` and wait. `code` is the secret
+    /// already embedded in those commands, for the user who would rather type
+    /// it than paste a pipeline.
+    EnrollmentOpened {
+        enroll_id: String,
+        code: String,
+        install: stream_svc::InstallCommands,
+        expires_in_secs: u64,
+    },
+    /// A computer ran the command and claimed the code. The name is what that
+    /// computer reported about itself and is not yet verified — the PAKE that
+    /// follows is what decides whether the pairing stands.
+    EnrollmentClaimed { name: String, platform: String },
+    EnrollmentFailed(String),
     /// The session established; drive it via the `SessionIo`.
     SessionReady { device_id: String, io: SessionIo },
     SessionState { device_id: String, state: String },
@@ -77,6 +97,9 @@ impl std::fmt::Debug for ClientEvent {
             ClientEvent::Computers(c) => write!(f, "Computers({})", c.len()),
             ClientEvent::Paired { host } => write!(f, "Paired({})", host.name),
             ClientEvent::PairingFailed(e) => write!(f, "PairingFailed({e})"),
+            ClientEvent::EnrollmentOpened { enroll_id, .. } => write!(f, "EnrollmentOpened({enroll_id})"),
+            ClientEvent::EnrollmentClaimed { name, .. } => write!(f, "EnrollmentClaimed({name})"),
+            ClientEvent::EnrollmentFailed(e) => write!(f, "EnrollmentFailed({e})"),
             ClientEvent::SessionState { device_id, state } => write!(f, "SessionState({device_id},{state})"),
             ClientEvent::SessionEnded { device_id, reason } => write!(f, "SessionEnded({device_id},{reason})"),
             ClientEvent::Error(e) => write!(f, "Error({e})"),
@@ -90,6 +113,8 @@ pub struct Client {
     pub store: Arc<dyn PairedStore>,
     pub config: ClientConfig,
     events: mpsc::Sender<ClientEvent>,
+    /// Cancels the enrollment currently in flight, if any.
+    enroll_cancel: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl Client {
@@ -99,7 +124,7 @@ impl Client {
         let store: Arc<dyn PairedStore> =
             Arc::new(JsonPairedStore::open(config.data_dir.join("hosts.json")).map_err(ClientError::Pairing)?);
         let api = ApiClient::new(config.api_base.clone(), identity.clone());
-        Ok(Arc::new(Self { identity, api, store, config, events }))
+        Ok(Arc::new(Self { identity, api, store, config, events, enroll_cancel: parking_lot::Mutex::new(None) }))
     }
 
     /// Android path: construct with an externally-stored identity seed
@@ -109,7 +134,7 @@ impl Client {
         let store: Arc<dyn PairedStore> =
             Arc::new(JsonPairedStore::open(config.data_dir.join("hosts.json")).map_err(ClientError::Pairing)?);
         let api = ApiClient::new(config.api_base.clone(), identity.clone());
-        Ok(Arc::new(Self { identity, api, store, config, events }))
+        Ok(Arc::new(Self { identity, api, store, config, events, enroll_cancel: parking_lot::Mutex::new(None) }))
     }
 
     pub fn device_id(&self) -> DeviceId {
@@ -185,6 +210,21 @@ impl Client {
                             Err(e) => this.emit(ClientEvent::SessionEnded { device_id, reason: e.to_string() }).await,
                         }
                     });
+                }
+                ClientCommand::StartEnrollment => {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    // Dropping the previous sender cancels the previous run, so
+                    // only the command currently on screen stays live.
+                    *self.enroll_cancel.lock() = Some(tx);
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        run_client_enrollment(this, rx).await;
+                    });
+                }
+                ClientCommand::CancelEnrollment => {
+                    if let Some(tx) = self.enroll_cancel.lock().take() {
+                        let _ = tx.send(());
+                    }
                 }
                 ClientCommand::Forget { device_id } => {
                     if let Some(id) = DeviceId::from_hex(&device_id) {

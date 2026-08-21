@@ -18,6 +18,7 @@ members = [
   "services/api",
   "services/relay",
   "apps/host/src-tauri",
+  "apps/hostd",
   "apps/desktop-client/src-tauri",
 ]
 

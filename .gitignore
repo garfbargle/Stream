@@ -34,3 +34,6 @@ services/**/data/
 .idea/
 .vscode/
 *.swp
+
+# Container build tree (scripts/linux/cargo.sh)
+/target-docker

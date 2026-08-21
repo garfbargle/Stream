@@ -50,6 +50,7 @@ impl Harness {
         let state = stream_api::state::AppState::new(
             dir.join("api"),
             service,
+            "https://install.test".into(),
             relay_addr.to_string(),
             "stream-relay".into(),
             Some(relay_cert_b64()),

@@ -31,8 +31,9 @@ type Result<T> = std::result::Result<T, MobileError>;
 /// App-wide events, JSON-encoded (same shapes as the desktop UI events).
 #[uniffi::export(with_foreign)]
 pub trait MobileEvents: Send + Sync {
-    /// kind: registered | computers | paired | pairing_failed | session_ready |
-    /// session_ended | error. `json` carries the payload.
+    /// kind: registered | computers | paired | pairing_failed |
+    /// enrollment_opened | enrollment_claimed | enrollment_failed |
+    /// session_ready | session_ended | error. `json` carries the payload.
     fn on_event(&self, kind: String, json: String);
 }
 
@@ -94,6 +95,20 @@ impl MobileClient {
                     ClientEvent::Computers(list) => ("computers", serde_json::to_value(&list).unwrap_or_default()),
                     ClientEvent::Paired { host } => ("paired", serde_json::json!({"name": host.name, "device_id": host.id.to_hex()})),
                     ClientEvent::PairingFailed(e) => ("pairing_failed", serde_json::json!({"reason": e})),
+                    ClientEvent::EnrollmentOpened { enroll_id, code, install, expires_in_secs } => (
+                        "enrollment_opened",
+                        serde_json::json!({
+                            "enroll_id": enroll_id,
+                            "code": code,
+                            "install_unix": install.unix,
+                            "install_windows": install.windows,
+                            "expires_in_secs": expires_in_secs,
+                        }),
+                    ),
+                    ClientEvent::EnrollmentClaimed { name, platform } => {
+                        ("enrollment_claimed", serde_json::json!({"name": name, "platform": platform}))
+                    }
+                    ClientEvent::EnrollmentFailed(e) => ("enrollment_failed", serde_json::json!({"reason": e})),
                     ClientEvent::SessionReady { device_id, io } => {
                         *pending2.lock() = Some(io);
                         ("session_ready", serde_json::json!({"device_id": device_id}))
@@ -114,6 +129,18 @@ impl MobileClient {
 
     pub fn pair(&self, code: String) {
         let _ = self.commands.try_send(ClientCommand::Pair { code });
+    }
+
+    /// Set up a computer that has no host on it yet. Answers with an
+    /// `enrollment_opened` event carrying the command to run on that computer,
+    /// then `enrollment_claimed` and finally `paired` as it proceeds.
+    pub fn start_enrollment(&self) {
+        let _ = self.commands.try_send(ClientCommand::StartEnrollment);
+    }
+
+    /// Abandon the enrollment in flight, voiding the command on screen.
+    pub fn cancel_enrollment(&self) {
+        let _ = self.commands.try_send(ClientCommand::CancelEnrollment);
     }
 
     pub fn connect(&self, device_id: String, max_width: u16, max_height: u16) {

@@ -83,6 +83,16 @@ pub async fn start(app: AppHandle, state: State<'_, HostState>) -> Result<String
                 ),
                 HostEvent::Paired(d) => ev("paired", Some(d.name), None),
                 HostEvent::PairingFailed(r) => ev("pairing-failed", Some(r), None),
+                // The tray app never claims an enrollment code — that flow
+                // belongs to `stream-hostd`, which is installed headless — but
+                // the event exists on the shared `Host`, so report it rather
+                // than swallow it.
+                HostEvent::Enrolling { name, platform } => ev(
+                    "enrolling",
+                    None,
+                    Some(serde_json::json!({"name": name, "platform": platform})),
+                ),
+                HostEvent::EnrollmentFailed { message, .. } => ev("pairing-failed", Some(message), None),
                 HostEvent::PairedListChanged(list) => {
                     let devices: Vec<_> = list
                         .into_iter()

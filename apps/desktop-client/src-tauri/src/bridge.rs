@@ -88,6 +88,21 @@ pub async fn start(app: AppHandle, state: State<'_, AppState>) -> Result<String,
                 ClientEvent::Registered { device_id } => UiEvent::simple("registered", &device_id.to_hex()),
                 ClientEvent::Paired { host } => UiEvent::simple("paired", &host.name),
                 ClientEvent::PairingFailed(e) => UiEvent::simple("pairing-failed", &e),
+                // The desktop client has no enrollment UI yet; surface the
+                // events rather than drop them, so the flow is visible if it
+                // is ever driven from here.
+                ClientEvent::EnrollmentOpened { enroll_id, code, install, expires_in_secs } => UiEvent::json(
+                    "enrollment-opened",
+                    serde_json::json!({
+                        "enroll_id": enroll_id, "code": code,
+                        "install": {"unix": install.unix, "windows": install.windows},
+                        "expires": expires_in_secs,
+                    }),
+                ),
+                ClientEvent::EnrollmentClaimed { name, platform } => {
+                    UiEvent::json("enrollment-claimed", serde_json::json!({"name": name, "platform": platform}))
+                }
+                ClientEvent::EnrollmentFailed(e) => UiEvent::simple("enrollment-failed", &e),
                 ClientEvent::SessionState { device_id, state } => {
                     UiEvent::json("session-state", serde_json::json!({"device_id": device_id, "state": state}))
                 }

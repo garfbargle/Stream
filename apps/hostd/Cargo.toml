@@ -1,0 +1,20 @@
+[package]
+name = "stream-hostd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless Stream host: runs as a user service, no window"
+
+[[bin]]
+name = "stream-hostd"
+path = "src/main.rs"
+
+[dependencies]
+stream-hostcore = { path = "../../crates/hostcore" }
+stream-crypto = { path = "../../crates/crypto" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+directories = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

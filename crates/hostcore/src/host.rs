@@ -1,7 +1,7 @@
 //! The `Host` orchestrator: owns identity, paired-device store, the presence
 //! connection, pairing flows, and active sessions.
 
-use crate::pairing::run_host_pairing;
+use crate::pairing::{run_host_enrollment, run_host_pairing};
 use crate::session::{HostSession, SessionHandle};
 use crate::{HostError, Result};
 use parking_lot::Mutex;
@@ -54,6 +54,10 @@ impl HostConfig {
 pub enum HostCommand {
     /// Generate & display a pairing code.
     StartPairing,
+    /// Claim the enrollment code this host was installed with, pairing it to
+    /// the client that issued it. No local approval prompt: running the
+    /// install command was the decision.
+    ClaimEnrollment { code: String },
     CancelPairing,
     /// Approve/decline the pending pairing prompt.
     ResolvePairing { approve: bool },
@@ -83,6 +87,13 @@ pub enum HostEvent {
     PairingPrompt(PairingPrompt),
     Paired(PairedDevice),
     PairingFailed(String),
+    /// An enrollment code was accepted and the identity exchange has started.
+    /// The name is what the claiming client reported and is not yet verified.
+    Enrolling { name: String, platform: String },
+    /// The enrollment did not complete. `retryable` distinguishes "the network
+    /// was not there yet" from "this code is spent" — the daemon keeps a code
+    /// worth retrying and discards one that can never work again.
+    EnrollmentFailed { message: String, retryable: bool },
     PairedListChanged(Vec<PairedDevice>),
     SessionStarted { client: DeviceId, name: String },
     SessionEnded { client: DeviceId, reason: String },
@@ -273,6 +284,20 @@ impl Host {
                     }
                     Err(e) => self.emit(HostEvent::PairingFailed(e.to_string())).await,
                 }
+                false
+            }
+            Some(HostCommand::ClaimEnrollment { code }) => {
+                // Shares the pairing-cancel slot: a host runs one pairing
+                // transaction at a time whichever flow opened it.
+                if let Some(c) = self.pairing_cancel.lock().take() {
+                    let _ = c.send(());
+                }
+                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                *self.pairing_cancel.lock() = Some(cancel_tx);
+                let this = Arc::clone(self);
+                tokio::spawn(async move {
+                    run_host_enrollment(this, code, cancel_rx).await;
+                });
                 false
             }
             Some(HostCommand::CancelPairing) => {

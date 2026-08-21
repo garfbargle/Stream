@@ -5098,6 +5098,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "stream-hostd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "directories",
+ "stream-crypto",
+ "stream-hostcore",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "stream-input"
 version = "0.1.0"
 dependencies = [
