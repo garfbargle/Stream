@@ -347,7 +347,7 @@ async fn pair_once_connect_stream_input_reconnect() {
 async fn relay_only_session_streams_and_reconnects() {
     let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_relay=debug,stream_clientcore=debug".into())).try_init();
     stream_hostcore::session::set_platform_factory(test_platform);
-    let h = harness::Harness::start_with(harness::Options { allow_direct: false }).await;
+    let h = harness::Harness::start_with(harness::Options { allow_direct: false, ..Default::default() }).await;
     let code = h.host_start_pairing().await;
     h.client_pair(&code).await;
 
@@ -421,6 +421,58 @@ async fn enrollment_from_the_phone_pairs_and_streams() {
     assert_eq!(h.client_known_hosts().len(), 1, "no second pairing appeared");
 
     control.disconnect("done");
+}
+
+/// The same enrollment, against a control plane that is actually deployed.
+///
+/// The edge service in `services/edge` is a second implementation of this
+/// protocol in another language, so "the TypeScript tests pass" and "a real
+/// Rust host can enroll through it" are different claims. This checks the
+/// second one: real `Host` and `Client`, real `DeviceAuth` signing, the real
+/// PAKE relayed through the real mailbox, over the internet.
+///
+/// Off by default — it needs the network and it writes to a live service.
+///   STREAM_LIVE_API=https://stream.c0di.com ///     cargo test -p stream-hostcore --test vertical_slice -- --ignored live
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a deployed control plane; set STREAM_LIVE_API"]
+async fn live_deployment_enrolls_and_streams() {
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_clientcore=debug".into())).try_init();
+    let Ok(api_base) = std::env::var("STREAM_LIVE_API") else {
+        panic!("set STREAM_LIVE_API to the deployment to test, e.g. https://stream.c0di.com");
+    };
+    stream_hostcore::session::set_platform_factory(test_platform);
+    let h = harness::Harness::start_with(harness::Options { allow_direct: true, api_base: Some(api_base) }).await;
+
+    let (code, command) = h.client_start_enrollment().await;
+    // The deployment composes this itself, so it is the real command a user
+    // would be shown — not one this test made up.
+    assert!(command.contains(&code), "the command must carry the code: {command}");
+    assert!(command.contains("/i | sh -s --"), "unexpected command shape: {command}");
+
+    h.host_claim_enrollment(&code).await;
+    assert_eq!(h.host_paired_devices().len(), 1);
+    assert_eq!(h.client_known_hosts().len(), 1);
+
+    // Both peers are on this machine, so the direct path is available even
+    // though the deployment has no relay to fall back to.
+    let io = h.client_connect().await;
+    let (mut video_rx, _cursor, control) = io.split();
+    let mut frames = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while frames < 3 {
+        match tokio::time::timeout_at(deadline, video_rx.recv()).await {
+            Ok(Some(stream_clientcore::VideoFrameOut::Frame { frame_id, .. })) => {
+                control.ack_decoded(frame_id, 0, 1000);
+                control.ack_presented(frame_id, 0);
+                frames += 1;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(frames >= 3, "expected video through the live deployment, got {frames} frames");
+    assert_eq!(control.stats().link, "direct", "no relay is deployed, so this must be direct");
+    control.disconnect("live test done");
 }
 
 mod harness;

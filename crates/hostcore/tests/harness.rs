@@ -22,16 +22,20 @@ pub struct Harness {
 }
 
 /// Knobs for a harness run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     /// Let both peers try a direct (hole-punched) link. `false` forces every
     /// session through the relay.
     pub allow_direct: bool,
+    /// Point the peers at a control plane that is already running instead of
+    /// starting one in-process. Used to check a real deployment answers the
+    /// same protocol the in-process service does.
+    pub api_base: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { allow_direct: true }
+        Self { allow_direct: true, api_base: None }
     }
 }
 
@@ -45,24 +49,29 @@ impl Harness {
         std::fs::create_dir_all(&dir).unwrap();
 
         // --- control plane
-        let service = Identity::generate();
-        let relay_addr = start_relay(service.public()).await;
-        let state = stream_api::state::AppState::new(
-            dir.join("api"),
-            service,
-            "https://install.test".into(),
-            relay_addr.to_string(),
-            "stream-relay".into(),
-            Some(relay_cert_b64()),
-        )
-        .unwrap();
-        let app = stream_api::router(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api_addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        let api_base = format!("http://{api_addr}");
+        let api_base = match &opts.api_base {
+            Some(base) => base.clone(),
+            None => {
+                let service = Identity::generate();
+                let relay_addr = start_relay(service.public()).await;
+                let state = stream_api::state::AppState::new(
+                    dir.join("api"),
+                    service,
+                    "https://install.test".into(),
+                    relay_addr.to_string(),
+                    "stream-relay".into(),
+                    Some(relay_cert_b64()),
+                )
+                .unwrap();
+                let app = stream_api::router(state);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let api_addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+                });
+                format!("http://{api_addr}")
+            }
+        };
 
         // --- host
         let (host_ev_tx, host_ev_rx) = mpsc::channel(64);

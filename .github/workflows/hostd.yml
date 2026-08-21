@@ -1,0 +1,116 @@
+# Publishes the headless host, `stream-hostd`, for the platforms the one-line
+# installer supports.
+#
+# The assets go to a release tagged `hostd-latest`, moved on every push to
+# main, rather than to whatever release happens to be newest. Library publishes
+# the signed Android APK to its own tags, and `/releases/latest/download` would
+# race the two against each other; a fixed tag makes the installer's URLs
+# deterministic. The release is marked prerelease so it never *becomes*
+# "latest" and never displaces the APK release in the UI.
+name: Publish stream-hostd
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: linux-aarch64
+            # A native ARM runner rather than a cross-compile: the Linux host
+            # backend links PipeWire, VA-API, D-Bus and xkbcommon, and
+            # cross-compiling that C dependency tree is a great deal of pain
+            # for a runner GitHub already provides.
+            runner: ubuntu-24.04-arm
+          - target: macos-aarch64
+            runner: macos-14
+          - target: macos-x86_64
+            runner: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux host dependencies
+        if: startsWith(matrix.target, 'linux')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libva-dev libdrm-dev libdbus-1-dev libxkbcommon-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.88.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hostd-${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release -p stream-hostd
+
+      - name: Name and checksum the binary
+        id: package
+        run: |
+          set -euo pipefail
+          out="stream-hostd-${{ matrix.target }}"
+          cp target/release/stream-hostd "$out"
+          # The installer refuses to install anything it cannot verify, so a
+          # missing checksum here is a broken release, not a lax one.
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$out" > "$out.sha256"
+          else
+            shasum -a 256 "$out" > "$out.sha256"
+          fi
+          # Assert the installer's own precondition before anyone runs it.
+          ./"$out" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream-hostd-${{ matrix.target }}
+          path: |
+            stream-hostd-${{ matrix.target }}
+            stream-hostd-${{ matrix.target }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Move the hostd-latest release onto this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          # Every target must be present: a partial release would leave the
+          # installer offering a platform it cannot actually serve.
+          for t in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64; do
+            test -f "dist/stream-hostd-$t" || { echo "::error::missing build for $t"; exit 1; }
+            test -f "dist/stream-hostd-$t.sha256" || { echo "::error::missing checksum for $t"; exit 1; }
+          done
+          if gh release view hostd-latest >/dev/null 2>&1; then
+            gh release delete hostd-latest --yes --cleanup-tag
+          fi
+          gh release create hostd-latest dist/* \
+            --title "stream-hostd (latest)" \
+            --notes "Headless Stream host, built from ${{ github.sha }}. Installed by https://stream.c0di.com/i — not a versioned release." \
+            --prerelease \
+            --target "${{ github.sha }}"

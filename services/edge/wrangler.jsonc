@@ -22,8 +22,10 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
 
   "vars": {
-    // Where `/dl/<target>` sends installers. Overridden per-environment.
-    "RELEASE_BASE": "https://github.com/c0di-org/stream/releases/latest/download"
+    // Where `/dl/<target>` sends installers. A fixed tag, not `latest`:
+    // Library publishes the signed APK to its own tags, and `latest` would
+    // race the two. See .github/workflows/hostd.yml.
+    "RELEASE_BASE": "https://github.com/c0di-org/stream/releases/download/hostd-latest"
   },
 
   "routes": [{ "pattern": "stream.c0di.com", "custom_domain": true }],

@@ -228,6 +228,23 @@ describe("the pairing mailbox", () => {
     expect(list[0].online).toBe(false);
   });
 
+  it("records the pairing even when the first side hangs up immediately", async () => {
+    // What the Rust host actually does: it sends its identity and Done in one
+    // go and drops the connection. Anything remembered on that socket is gone
+    // before the other side answers.
+    const hostWs = await socket(computer, `/v1/pair/${enrollId}/ws?role=host`);
+    const clientWs = await socket(phone, `/v1/pair/${enrollId}/ws?role=client`);
+    hostWs.send(DONE);
+    hostWs.close();
+    await new Promise((r) => setTimeout(r, 100));
+
+    clientWs.send(DONE);
+    await new Promise((r) => setTimeout(r, 100));
+    const list = (await api(phone, "GET", "/v1/computers")).body.computers;
+    expect(list).toHaveLength(1);
+    expect(list[0].name).toBe("Studio");
+  });
+
   it("records nothing when a side aborts", async () => {
     const hostWs = await socket(computer, `/v1/pair/${enrollId}/ws?role=host`);
     const clientWs = await socket(phone, `/v1/pair/${enrollId}/ws?role=client`);

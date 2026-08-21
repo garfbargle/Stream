@@ -145,5 +145,6 @@ class StreamApp : Application(), MobileEvents {
 
 /** Compile-time service endpoint default; override with the STREAM_API env var (adb shell setprop replaced by env in tests). */
 object BuildConfigApi {
-    const val API_BASE = "https://api.stream.example.com"
+    /** The deployed control plane — `services/edge`, on Cloudflare. */
+    const val API_BASE = "https://stream.c0di.com"
 }

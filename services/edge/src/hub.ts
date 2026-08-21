@@ -58,6 +58,15 @@ interface Session {
   code: string | null;
   created: number;
   claimed_at: number | null;
+  /**
+   * Which sides have reported `Done`. Kept on the session rather than on the
+   * socket, because a peer that finishes hangs up: the Rust host sends its
+   * identity and `Done` together and drops the connection, so a flag stored on
+   * its socket is gone by the time the other side's `Done` arrives, and the
+   * pairing would never be recorded.
+   */
+  host_done: boolean;
+  client_done: boolean;
 }
 
 interface SignalSession {
@@ -81,7 +90,6 @@ interface MailboxAttachment {
   session: string;
   role: "host" | "client";
   device: string;
-  done: boolean;
 }
 
 export interface Env {
@@ -332,6 +340,8 @@ export class Hub extends DurableObject<Env> {
       code,
       created: Date.now(),
       claimed_at: null,
+      host_done: false,
+      client_done: false,
     };
     await this.ctx.storage.put(`sess:${s.id}`, s);
     await this.ctx.storage.put(`code:${code}`, s.id);
@@ -484,47 +494,52 @@ export class Hub extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]];
     // Hibernatable: a pairing spends most of its life waiting for a human.
     this.ctx.acceptWebSocket(server, ["mailbox", `sess:${id}`, `mrole:${id}:${role}`]);
-    const attachment: MailboxAttachment = { session: id, role, device: caller.device, done: false };
+    const attachment: MailboxAttachment = { session: id, role, device: caller.device };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   /** Relay one mailbox frame to the other role, watching only for the tag. */
-  private async onMailboxMessage(ws: WebSocket, att: MailboxAttachment, data: ArrayBuffer): Promise<void> {
+  private async onMailboxMessage(_ws: WebSocket, att: MailboxAttachment, data: ArrayBuffer): Promise<void> {
     const other = att.role === "host" ? "client" : "host";
-    const peer = this.ctx.getWebSockets(`mrole:${att.session}:${other}`)[0];
+    // Forward first: the peer is waiting on this byte-for-byte, and none of
+    // the bookkeeping below should sit in front of it. A closed peer simply
+    // means it finished already.
+    try {
+      this.ctx.getWebSockets(`mrole:${att.session}:${other}`)[0]?.send(data);
+    } catch {
+      /* peer hung up */
+    }
 
     let tag: string | null = null;
     try {
       tag = variantName(decodeCbor(new Uint8Array(data)));
     } catch {
-      // Not something this service understands. It is not this service's
-      // message to understand, so pass it through unchanged.
+      // Not something this service understands — and not its message to
+      // understand. It has already been passed through unchanged.
     }
+    if (tag !== "Done" && tag !== "Abort") return;
 
-    if (tag === "Done") {
-      att.done = true;
-      ws.serializeAttachment(att);
-      peer?.send(data);
-      const peerAtt = peer?.deserializeAttachment() as MailboxAttachment | undefined;
-      if (peerAtt?.done) {
-        const s = await this.loadSession(att.session);
-        if (s) {
-          const client = this.roleHolder(s, "client");
-          const host = this.roleHolder(s, "host");
-          if (client && host) await this.addPairing(client, host);
-          await this.dropSession(s);
-        }
-        this.closeMailbox(att.session);
-      }
+    const s = await this.loadSession(att.session);
+    if (!s) return;
+    if (tag === "Abort") {
+      await this.dropSession(s);
+      this.closeMailbox(att.session);
       return;
     }
-    peer?.send(data);
-    if (tag === "Abort") {
-      const s = await this.loadSession(att.session);
-      if (s) await this.dropSession(s);
-      this.closeMailbox(att.session);
+    if (att.role === "host") s.host_done = true;
+    else s.client_done = true;
+    if (!(s.host_done && s.client_done)) {
+      await this.ctx.storage.put(`sess:${s.id}`, s);
+      return;
     }
+    // Both sides say they finished: the pairing is real, and the session that
+    // carried it has done its job.
+    const client = this.roleHolder(s, "client");
+    const host = this.roleHolder(s, "host");
+    if (client && host) await this.addPairing(client, host);
+    await this.dropSession(s);
+    this.closeMailbox(att.session);
   }
 
   private closeMailbox(session: string): void {
