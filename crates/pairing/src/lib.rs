@@ -24,8 +24,8 @@ pub mod registry;
 pub mod transaction;
 pub mod store;
 
-pub use code::PairingCode;
-pub use registry::{ClaimError, PairingRegistry, PairingSession};
+pub use code::{EnrollCode, PairingCode};
+pub use registry::{ClaimError, Flow, PairingRegistry, PairingSession};
 pub use transaction::{ClientPairing, HostPairing, PairMsg, PairingOutcome, PairingStep};
 pub use store::{JsonPairedStore, MemoryPairedStore, PairedDevice, PairedStore, PeerRole};
 

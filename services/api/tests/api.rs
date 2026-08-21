@@ -1,6 +1,6 @@
 //! Control-plane integration tests: registration, single-use pairing codes,
-//! the pairing mailbox (with a real PAKE transaction through it), presence,
-//! and signaling authorization.
+//! enrollment (the phone-issued flow), the pairing mailbox (with a real PAKE
+//! transaction through it), presence, and signaling authorization.
 
 use std::time::Duration;
 use stream_crypto::token::DeviceAuth;
@@ -16,7 +16,8 @@ struct Server {
 async fn start() -> Server {
     let dir = std::env::temp_dir().join(format!("stream-api-test-{}", rand::random::<u64>()));
     let identity = Identity::generate();
-    let state = stream_api::state::AppState::new(dir, identity, "127.0.0.1:4443".into(), "stream-relay".into(), None).unwrap();
+    let state =
+        stream_api::state::AppState::new(dir, identity, "https://install.test".into(), "127.0.0.1:4443".into(), "stream-relay".into(), None).unwrap();
     let app = stream_api::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -72,6 +73,18 @@ impl Server {
 
     fn ws_url(&self, path: &str) -> String {
         format!("{}{path}", self.base.replacen("http", "ws", 1))
+    }
+
+    async fn delete(&self, id: &Identity, path: &str) -> u16 {
+        self.http.delete(format!("{}{path}", self.base)).header("authorization", auth(id)).send().await.unwrap().status().as_u16()
+    }
+
+    /// Like `ws`, but surfaces the rejection instead of panicking on it.
+    async fn try_ws(&self, id: &Identity, path: &str) -> Result<(), String> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut req = self.ws_url(path).into_client_request().unwrap();
+        req.headers_mut().insert("authorization", auth(id).parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.map(|_| ()).map_err(|e| e.to_string())
     }
 
     async fn ws(&self, id: &Identity, path: &str) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
@@ -330,4 +343,240 @@ async fn pair(s: &Server, host_id: &Identity, client_id: &Identity) {
         }
     }
     tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+
+// ------------------------------------------------------------------ enrollment
+
+/// Drive the PAKE transaction over an already-claimed mailbox, whichever flow
+/// opened it. Returns `(what the client learned, what the host learned)`.
+async fn run_pake(
+    s: &Server,
+    host_id: &Identity,
+    client_id: &Identity,
+    session_id: &str,
+    code: &str,
+) -> (stream_crypto::pake::PeerIdentity, stream_crypto::pake::PeerIdentity) {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut host_ws = s.ws(host_id, &format!("/v1/pair/{session_id}/ws?role=host")).await;
+    let mut client_ws = s.ws(client_id, &format!("/v1/pair/{session_id}/ws?role=client")).await;
+    let sid = SessionId::from_hex(session_id).unwrap();
+    let (mut cm, first) = ClientPairing::start(client_id.clone(), "Fold", "android", code, sid.0);
+    let mut hm = HostPairing::new(host_id.clone(), "Studio", "linux", code, sid.0, false);
+    client_ws.send(Message::Binary(first.encode().into())).await.unwrap();
+
+    let (mut by_client, mut by_host) = (None, None);
+    for _ in 0..8 {
+        tokio::select! {
+            m = host_ws.next() => {
+                let Some(Ok(Message::Binary(b))) = m else { break };
+                let (out, step) = hm.handle(PairMsg::decode(&b).unwrap()).unwrap();
+                for msg in out { host_ws.send(Message::Binary(msg.encode().into())).await.unwrap(); }
+                if let PairingStep::Finished(PairingOutcome::Paired(p)) = step {
+                    by_host = Some(p);
+                    host_ws.send(Message::Binary(PairMsg::Done.encode().into())).await.unwrap();
+                }
+            }
+            m = client_ws.next() => {
+                let Some(Ok(Message::Binary(b))) = m else { break };
+                let (out, step) = cm.handle(PairMsg::decode(&b).unwrap()).unwrap();
+                for msg in out { client_ws.send(Message::Binary(msg.encode().into())).await.unwrap(); }
+                if let PairingStep::Finished(PairingOutcome::Paired(p)) = step {
+                    by_client = Some(p);
+                    client_ws.send(Message::Binary(PairMsg::Done.encode().into())).await.unwrap();
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_secs(3)) => break,
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    (by_client.expect("client paired"), by_host.expect("host paired"))
+}
+
+#[tokio::test]
+async fn enrollment_pairs_the_host_that_runs_the_install_command() {
+    let s = start().await;
+    let client_id = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+
+    // The phone opens an enrollment and is handed a command to run elsewhere.
+    let (status, enroll) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    assert_eq!(status, 200);
+    let code = enroll["code"].as_str().unwrap().to_string();
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+    let command = enroll["install"]["unix"].as_str().unwrap();
+    assert!(command.contains(&code), "the command must carry the code: {command}");
+    assert!(command.starts_with("curl -fsSL https://install.test/i"), "unexpected command: {command}");
+    assert!(enroll["install"]["windows"].is_null(), "no Windows host backend exists to install");
+    assert!(enroll["expires_in_secs"].as_u64().unwrap() >= 600, "an install needs a wide window");
+
+    // Nobody has run it yet.
+    let (status, st) = s.get(&client_id, &format!("/v1/enroll/{enroll_id}")).await;
+    assert_eq!(status, 200);
+    assert_eq!(st["state"], "waiting");
+
+    // The installer registers the host and claims the code.
+    let host_id = Identity::generate();
+    s.register(&host_id, "Studio", "host").await;
+    let (status, claim) = s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 200);
+    assert_eq!(claim["client"]["name"], "Fold", "the host learns which phone enrolled it");
+    let session_id = claim["session_id"].as_str().unwrap().to_string();
+    assert_eq!(session_id, enroll_id, "the enrollment is the mailbox");
+
+    // Single use, even for a host that registered legitimately.
+    let impostor = Identity::generate();
+    s.register(&impostor, "Impostor", "host").await;
+    let (status, _) = s.post(&impostor, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 404, "an enrollment code is spent by the first host to use it");
+
+    // The phone's waiting screen now names the machine.
+    let (status, st) = s.get(&client_id, &format!("/v1/enroll/{enroll_id}")).await;
+    assert_eq!(status, 200);
+    assert_eq!(st["state"], "claimed");
+    assert_eq!(st["host"]["name"], "Studio");
+    assert_eq!(st["session_id"], session_id);
+
+    // Same mailbox, same transaction as the six-digit flow.
+    let (by_client, by_host) = run_pake(&s, &host_id, &client_id, &session_id, &code).await;
+    assert_eq!(by_client.public, host_id.public());
+    assert_eq!(by_host.public, client_id.public());
+
+    // And the pairing is recorded, so the computer appears on the phone.
+    let (status, computers) = s.get(&client_id, "/v1/computers").await;
+    assert_eq!(status, 200);
+    let list = computers["computers"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "Studio");
+}
+
+#[tokio::test]
+async fn enrollment_status_long_poll_wakes_on_the_claim() {
+    let s = start().await;
+    let client_id = Identity::generate();
+    let host_id = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+    s.register(&host_id, "Studio", "host").await;
+    let (_, enroll) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let code = enroll["code"].as_str().unwrap().to_string();
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+
+    // Wait with a window far longer than the claim will take: the response has
+    // to come from the claim waking the poll, not from the deadline.
+    let waiter = {
+        let base = s.base.clone();
+        let id = client_id.clone();
+        let path = format!("/v1/enroll/{enroll_id}?wait=30");
+        tokio::spawn(async move {
+            let http = reqwest::Client::new();
+            let began = std::time::Instant::now();
+            let r = http.get(format!("{base}{path}")).header("authorization", auth(&id)).send().await.unwrap();
+            (began.elapsed(), r.json::<serde_json::Value>().await.unwrap())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (status, _) = s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 200);
+
+    let (elapsed, body) = waiter.await.unwrap();
+    assert_eq!(body["state"], "claimed");
+    assert!(elapsed < Duration::from_secs(5), "the poll should wake on the claim, not the deadline (took {elapsed:?})");
+}
+
+#[tokio::test]
+async fn an_enrollment_belongs_to_the_client_that_opened_it() {
+    let s = start().await;
+    let mine = Identity::generate();
+    let nosy = Identity::generate();
+    s.register(&mine, "Fold", "client").await;
+    s.register(&nosy, "Nosy", "client").await;
+    let (_, enroll) = s.post(&mine, "/v1/enroll/start", serde_json::json!({})).await;
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+    let code = enroll["code"].as_str().unwrap().to_string();
+
+    // Another client cannot watch, cancel, or claim someone else's enrollment.
+    let (status, _) = s.get(&nosy, &format!("/v1/enroll/{enroll_id}")).await;
+    assert_eq!(status, 404);
+    let (status, _) = s.post(&nosy, "/v1/pair/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 400, "an enrollment code is not six digits");
+
+    // A client may not claim an enrollment code even through the right route.
+    let (status, _) = s.post(&nosy, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 403, "only hosts claim enrollments");
+
+    // And the rightful owner is unaffected.
+    let (status, st) = s.get(&mine, &format!("/v1/enroll/{enroll_id}")).await;
+    assert_eq!(status, 200);
+    assert_eq!(st["state"], "waiting");
+}
+
+#[tokio::test]
+async fn only_the_enrolled_host_can_attach_to_the_mailbox() {
+    let s = start().await;
+    let client_id = Identity::generate();
+    let host_id = Identity::generate();
+    let outsider = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+    s.register(&host_id, "Studio", "host").await;
+    s.register(&outsider, "Elsewhere", "host").await;
+    let (_, enroll) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+    let code = enroll["code"].as_str().unwrap().to_string();
+
+    // Before any claim the host slot is empty, so it authorizes nobody.
+    assert!(
+        s.try_ws(&outsider, &format!("/v1/pair/{enroll_id}/ws?role=host")).await.is_err(),
+        "an unclaimed enrollment must not accept a host"
+    );
+
+    s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+
+    // After the claim, only the claiming host fills that role.
+    assert!(
+        s.try_ws(&outsider, &format!("/v1/pair/{enroll_id}/ws?role=host")).await.is_err(),
+        "a host that did not claim must not take the claimant's place"
+    );
+    assert!(s.try_ws(&host_id, &format!("/v1/pair/{enroll_id}/ws?role=host")).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_new_enrollment_voids_the_command_still_on_screen() {
+    let s = start().await;
+    let client_id = Identity::generate();
+    let host_id = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+    s.register(&host_id, "Studio", "host").await;
+
+    let (_, first) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let (_, second) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let old = first["code"].as_str().unwrap().to_string();
+    let new = second["code"].as_str().unwrap().to_string();
+    assert_ne!(old, new);
+
+    let (status, _) = s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": old})).await;
+    assert_eq!(status, 404, "the superseded command must stop working");
+    let (status, _) = s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": new})).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn cancelling_an_enrollment_stops_the_command_working() {
+    let s = start().await;
+    let client_id = Identity::generate();
+    let host_id = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+    s.register(&host_id, "Studio", "host").await;
+    let (_, enroll) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+    let code = enroll["code"].as_str().unwrap().to_string();
+
+    assert_eq!(s.delete(&client_id, &format!("/v1/enroll/{enroll_id}")).await, 204);
+    let (status, _) = s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+    assert_eq!(status, 404);
+    let (status, st) = s.get(&client_id, &format!("/v1/enroll/{enroll_id}")).await;
+    assert_eq!(status, 200);
+    assert_eq!(st["state"], "expired");
 }

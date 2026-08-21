@@ -65,6 +65,10 @@ pub struct SignalSession {
 
 pub struct AppState {
     pub identity: Identity,
+    /// Public origin the host install command is fetched from, e.g.
+    /// `https://stream.c0di.com`. Composed into every enrollment reply so the
+    /// installed app never has to know it.
+    pub install_base: String,
     pub relay_addr: String,
     pub relay_server_name: String,
     pub relay_cert_pin_b64: Option<String>,
@@ -82,19 +86,53 @@ pub struct AppState {
     pub sessions: DashMap<String, SignalSession>,
     /// Signaling answers, so `/v1/sessions/{id}?wait=` can return early.
     pub session_changed: broadcast::Sender<String>,
+    /// Enrollment claims, so `/v1/enroll/{id}?wait=` can return early. Carries
+    /// the enrollment id that changed.
+    pub enroll_changed: broadcast::Sender<String>,
 }
 
 /// One pairing transaction's message plumbing. The service is a dumb mailbox:
 /// it moves opaque `PairMsg` bytes between the two roles and never inspects
 /// their contents beyond the enum tag needed to know when to tear down.
+///
+/// Both device slots are optional because either end can be the one that
+/// claims: in the six-digit flow the host is known first and the client fills
+/// in on claim, and in the enrollment flow it is the other way round. A slot
+/// stays `None` until its device is known, and an unknown slot authorizes
+/// nobody.
 pub struct Mailbox {
     pub host_tx: broadcast::Sender<Vec<u8>>,
     pub client_tx: broadcast::Sender<Vec<u8>>,
-    pub host_device: String,
+    pub host_device: parking_lot::Mutex<Option<String>>,
     pub client_device: parking_lot::Mutex<Option<String>>,
     /// Set once each side reports completion; the pairing row lands when both do.
     pub host_done: parking_lot::Mutex<bool>,
     pub client_done: parking_lot::Mutex<bool>,
+}
+
+impl Mailbox {
+    /// A fresh mailbox with whichever side is already known filled in.
+    pub fn new(host: Option<String>, client: Option<String>) -> Self {
+        Self {
+            host_tx: broadcast::channel(32).0,
+            client_tx: broadcast::channel(32).0,
+            host_device: parking_lot::Mutex::new(host),
+            client_device: parking_lot::Mutex::new(client),
+            host_done: parking_lot::Mutex::new(false),
+            client_done: parking_lot::Mutex::new(false),
+        }
+    }
+
+    /// Whether `device` may attach as `role`. An unset slot means the peer has
+    /// not claimed yet, so nobody is authorized for it.
+    pub fn authorizes(&self, device: &str, is_host: bool) -> bool {
+        let slot = if is_host { &self.host_device } else { &self.client_device };
+        slot.lock().as_deref() == Some(device)
+    }
+
+    pub fn is_participant(&self, device: &str) -> bool {
+        self.authorizes(device, true) || self.authorizes(device, false)
+    }
 }
 
 pub fn unix_now() -> u64 {
@@ -102,7 +140,14 @@ pub fn unix_now() -> u64 {
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, identity: Identity, relay_addr: String, relay_server_name: String, relay_cert_pin_b64: Option<String>) -> std::io::Result<Arc<Self>> {
+    pub fn new(
+        data_dir: PathBuf,
+        identity: Identity,
+        install_base: String,
+        relay_addr: String,
+        relay_server_name: String,
+        relay_cert_pin_b64: Option<String>,
+    ) -> std::io::Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         let db_path = data_dir.join("db.json");
         let db = match std::fs::read(&db_path) {
@@ -112,8 +157,10 @@ impl AppState {
         };
         let (presence_changed, _) = broadcast::channel(64);
         let (session_changed, _) = broadcast::channel(64);
+        let (enroll_changed, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
             identity,
+            install_base: install_base.trim_end_matches('/').to_string(),
             relay_addr,
             relay_server_name,
             relay_cert_pin_b64,
@@ -127,6 +174,7 @@ impl AppState {
             presence_changed,
             sessions: DashMap::new(),
             session_changed,
+            enroll_changed,
         }))
     }
 
@@ -248,6 +296,20 @@ impl AppState {
             return Err(ApiError::unauthorized("replayed authentication nonce"));
         }
         Ok(())
+    }
+
+    /// The commands that install a host and hand it `code`.
+    pub fn install_commands(&self, code: &str) -> stream_svc::InstallCommands {
+        stream_svc::InstallCommands {
+            unix: format!("curl -fsSL {}/i | sh -s -- {}", self.install_base, code),
+            // No Windows host backend exists yet (`crates/capture` returns
+            // Unsupported), so there is no command to offer.
+            windows: None,
+        }
+    }
+
+    pub fn notify_enroll(&self, enroll_id: &str) {
+        let _ = self.enroll_changed.send(enroll_id.to_string());
     }
 
     pub fn notify_presence(&self) {

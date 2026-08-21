@@ -67,6 +67,33 @@ impl ApiClient {
     pub async fn pair_claim(&self, code: &str) -> Result<PairClaimReply> {
         self.post("/v1/pair/claim", &PairClaimRequest { code: code.into() }).await
     }
+    /// Client: open an enrollment and get the command to run on the computer.
+    pub async fn enroll_start(&self) -> Result<EnrollStartReply> {
+        self.post("/v1/enroll/start", &serde_json::json!({})).await
+    }
+    /// Client: long-poll an enrollment until a host claims it (or it expires).
+    pub async fn enroll_status(&self, enroll_id: &str, wait_secs: u32) -> Result<EnrollStatusReply> {
+        self.get(&format!("/v1/enroll/{enroll_id}?wait={wait_secs}")).await
+    }
+    /// Client: drop an enrollment, voiding the command still on screen.
+    pub async fn enroll_cancel(&self, enroll_id: &str) -> Result<()> {
+        let r = self
+            .http
+            .delete(format!("{}/v1/enroll/{}", self.base, enroll_id))
+            .header("authorization", self.auth_header())
+            .send()
+            .await?;
+        if r.status().is_success() {
+            Ok(())
+        } else {
+            Self::handle::<serde::de::IgnoredAny>(r).await.map(|_| ())
+        }
+    }
+    /// Host: claim the enrollment code it was installed with.
+    pub async fn enroll_claim(&self, code: &str) -> Result<EnrollClaimReply> {
+        self.post("/v1/enroll/claim", &EnrollClaimRequest { code: code.into() }).await
+    }
+
     pub async fn computers(&self, wait_secs: Option<u32>) -> Result<ComputersReply> {
         let q = wait_secs.map(|w| format!("?wait={w}")).unwrap_or_default();
         self.get(&format!("/v1/computers{q}")).await

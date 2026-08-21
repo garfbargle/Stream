@@ -23,16 +23,9 @@ pub async fn start(State(state): State<Arc<AppState>>, device: Device) -> ApiRes
     let rec = state.device(&device.hex).ok_or_else(|| ApiError::bad_request("register before pairing"))?;
     let (code, sid) = state.pairing.start(device.id, Instant::now());
     let session_id = hex16(&sid);
-    let mailbox = Arc::new(Mailbox {
-        host_tx: broadcast::channel(32).0,
-        client_tx: broadcast::channel(32).0,
-        host_device: device.hex.clone(),
-        client_device: parking_lot::Mutex::new(None),
-        host_done: parking_lot::Mutex::new(false),
-        client_done: parking_lot::Mutex::new(false),
-    });
+    let mailbox = Arc::new(Mailbox::new(Some(device.hex.clone()), None));
     // Replace any previous mailbox for this host (a new code voids the old one).
-    state.mailboxes.retain(|_, m| m.host_device != device.hex);
+    state.mailboxes.retain(|_, m| m.host_device.lock().as_deref() != Some(device.hex.as_str()));
     state.mailboxes.insert(session_id.clone(), mailbox);
     let _ = rec;
     Ok(Json(PairStartReply {
@@ -50,7 +43,11 @@ pub async fn claim(
     let code = PairingCode::parse(&req.code).ok_or_else(|| ApiError::bad_request("codes are six digits"))?;
     let session = match state.pairing.claim(&code, device.id, Instant::now()) {
         Ok(s) => s,
-        Err(ClaimError::UnknownOrExpired) => return Err(ApiError::not_found("that code is not valid (it may have expired)")),
+        // `WrongFlow` = the digits matched an enrollment code, which is not a
+        // client's to claim. Reported as unknown so probing reveals nothing.
+        Err(ClaimError::UnknownOrExpired) | Err(ClaimError::WrongFlow) => {
+            return Err(ApiError::not_found("that code is not valid (it may have expired)"))
+        }
         Err(ClaimError::AlreadyClaimed) => return Err(ApiError::conflict("that code was already used")),
         Err(ClaimError::RateLimited) => return Err(ApiError::rate_limited("too many attempts; wait a minute")),
     };
@@ -61,7 +58,7 @@ pub async fn claim(
         .ok_or_else(|| ApiError::not_found("pairing session is gone"))?
         .clone();
     *mailbox.client_device.lock() = Some(device.hex.clone());
-    let host_hex = session.host.to_hex();
+    let host_hex = session.host().expect("a claimed host code has a host").to_hex();
     let host_rec = state.device(&host_hex);
     Ok(Json(PairClaimReply {
         session_id,
@@ -100,13 +97,9 @@ pub async fn ws(
         .get(&session_id)
         .ok_or_else(|| ApiError::not_found("no such pairing session"))?
         .clone();
-    // Only the session's own host and claiming client may attach.
-    let authorized = if is_host {
-        mailbox.host_device == device.hex
-    } else {
-        mailbox.client_device.lock().as_deref() == Some(device.hex.as_str())
-    };
-    if !authorized {
+    // Only the two devices this session belongs to may attach, each in its own
+    // role. A role whose device is not yet known authorizes nobody.
+    if !mailbox.authorizes(&device.hex, is_host) {
         return Err(ApiError::forbidden("not a participant in this pairing"));
     }
     Ok(upgrade.on_upgrade(move |socket| pump(socket, state, session_id, mailbox, is_host)))
@@ -133,8 +126,12 @@ async fn pump(socket: WebSocket, state: Arc<AppState>, session_id: String, mailb
                             if is_host { *mailbox.host_done.lock() = true } else { *mailbox.client_done.lock() = true }
                             let _ = out_tx.send(b.to_vec());
                             if *mailbox.host_done.lock() && *mailbox.client_done.lock() {
-                                if let Some(client) = mailbox.client_device.lock().clone() {
-                                    state.add_pairing(client, mailbox.host_device.clone());
+                                // Both ends are known by now: each had to
+                                // authenticate as its role to get this far.
+                                let client = mailbox.client_device.lock().clone();
+                                let host = mailbox.host_device.lock().clone();
+                                if let (Some(client), Some(host)) = (client, host) {
+                                    state.add_pairing(client, host);
                                 }
                                 finish(&state, &session_id);
                                 break;
@@ -167,27 +164,27 @@ async fn pump(socket: WebSocket, state: Arc<AppState>, session_id: String, mailb
 
 pub async fn cancel(State(state): State<Arc<AppState>>, device: Device, Path(session_id): Path<String>) -> ApiResult<axum::http::StatusCode> {
     if let Some(m) = state.mailboxes.get(&session_id) {
-        if m.host_device != device.hex {
+        if !m.authorizes(&device.hex, true) {
             return Err(ApiError::forbidden("not your pairing session"));
         }
     }
-    state.pairing.cancel_for_host(device.id);
+    state.pairing.cancel_for_initiator(device.id);
     finish(&state, &session_id);
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-fn finish(state: &AppState, session_id: &str) {
+pub(crate) fn finish(state: &AppState, session_id: &str) {
     if let Some(bytes) = from_hex16(session_id) {
         state.pairing.finish(bytes);
     }
     state.mailboxes.remove(session_id);
 }
 
-fn hex16(b: &[u8; 16]) -> String {
+pub(crate) fn hex16(b: &[u8; 16]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn from_hex16(s: &str) -> Option<[u8; 16]> {
+pub(crate) fn from_hex16(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32 {
         return None;
     }

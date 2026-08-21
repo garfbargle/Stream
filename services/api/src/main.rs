@@ -16,6 +16,10 @@ struct Args {
     /// Directory for the device database and the service identity key.
     #[arg(long, env = "STREAM_API_DATA", default_value = "./data")]
     data_dir: PathBuf,
+    /// Public origin this service is reached at, used to compose the host
+    /// install command handed to enrolling clients.
+    #[arg(long, env = "STREAM_INSTALL_BASE", default_value = "http://127.0.0.1:8080")]
+    install_base: String,
     /// Public address devices should use to reach the relay.
     #[arg(long, env = "STREAM_RELAY_ADDR", default_value = "127.0.0.1:4443")]
     relay_addr: String,
@@ -48,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
         None => None,
     };
 
-    let state = AppState::new(args.data_dir, identity, args.relay_addr, args.relay_server_name, cert_pin)?;
+    let state = AppState::new(args.data_dir, identity, args.install_base, args.relay_addr, args.relay_server_name, cert_pin)?;
     let app = stream_api::router(state);
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!(addr = %args.bind, "stream-api listening");

@@ -43,6 +43,69 @@ pub struct PairClaimReply {
     pub host: PeerSummary,
 }
 
+/// Reply to `POST /v1/enroll/start`: the enrollment the client just opened.
+///
+/// The client shows `install.unix` verbatim. The service composes the command
+/// rather than the app, because the app ships through a store and cannot be
+/// re-released to follow a change of installer host — the command's shape and
+/// domain stay a server-side decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollStartReply {
+    pub enroll_id: String,
+    /// The enrollment secret. Also embedded in every `install` command.
+    pub code: String,
+    pub expires_in_secs: u64,
+    pub install: InstallCommands,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallCommands {
+    /// One-line shell command for macOS and Linux hosts.
+    pub unix: String,
+    /// PowerShell one-liner for Windows hosts. `None` until Windows hosts
+    /// exist — the app hides the platform rather than offering a command that
+    /// installs something that cannot capture a screen.
+    #[serde(default)]
+    pub windows: Option<String>,
+}
+
+/// Reply to `GET /v1/enroll/{id}` — the client long-polls this while the user
+/// runs the install command on the other machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollStatusReply {
+    pub state: EnrollState,
+    /// Set once a host has claimed the code: the mailbox to run the PAKE over.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// The claiming host, as it registered itself. Unverified until the PAKE
+    /// completes — it is a label for the waiting UI, not an authorization.
+    #[serde(default)]
+    pub host: Option<PeerSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnrollState {
+    /// Nobody has run the command yet.
+    Waiting,
+    /// A host claimed the code; the identity exchange can start.
+    Claimed,
+    /// The window closed, or the enrollment was cancelled or superseded.
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollClaimRequest {
+    pub code: String,
+}
+
+/// Reply to `POST /v1/enroll/claim`: what the host learns by claiming.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollClaimReply {
+    pub session_id: String,
+    pub client: PeerSummary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerSummary {
     pub device_id: String,
