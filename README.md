@@ -21,6 +21,7 @@ crates/
   hostcore    host orchestration and session driver
   clientcore  client orchestration and session driver
   mobile-ffi  UniFFI surface for Android
+  uniffi-bindgen  Kotlin binding generator, standalone so it links nothing
 services/
   api         devices, pairing mailbox, presence, signaling
   relay       opaque QUIC forwarder

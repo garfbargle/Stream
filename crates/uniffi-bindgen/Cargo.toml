@@ -1,0 +1,17 @@
+[package]
+name = "stream-uniffi-bindgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `uniffi_bindgen_main` is generic over the .so it is pointed at, so this tool
+# needs nothing from stream-mobile-ffi. Keeping it in its own package is the
+# point: living inside mobile-ffi made `cargo run --bin uniffi-bindgen` compile
+# clientcore -> crypto -> keyring -> transport -> quinn for the *host* triple
+# on every Android build, purely to emit Kotlin.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }

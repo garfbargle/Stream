@@ -27,7 +27,7 @@ cargo ndk $(for t in $TARGETS; do printf -- "-t %s " "$t"; done) -o "$JNILIBS" b
 
 echo "==> generating Kotlin bindings"
 HOST_LIB=$(ls "$JNILIBS"/arm64-v8a/libstream_mobile.so 2>/dev/null || ls "$JNILIBS"/*/libstream_mobile.so | head -1)
-cargo run -p stream-mobile-ffi --bin uniffi-bindgen --release -- \
+cargo run -p stream-uniffi-bindgen --release -- \
   generate --library "$HOST_LIB" --language kotlin --out-dir "$GEN" --no-format
 
 echo "==> gradle $GRADLE_TASK"

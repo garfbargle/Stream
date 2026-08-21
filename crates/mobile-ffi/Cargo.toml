@@ -6,13 +6,17 @@ license.workspace = true
 
 [lib]
 name = "stream_mobile"
-crate-type = ["cdylib", "staticlib", "lib"]
+# cdylib is the jniLib Android loads; lib is what the workspace links against.
+# No staticlib: nothing in this repo consumes a .a (there is no iOS app), and
+# it was a full extra codegen + link of the whole tree per target (402 MB in
+# debug on its own).
+crate-type = ["cdylib", "lib"]
 
 [dependencies]
 stream-clientcore = { path = "../clientcore" }
 stream-protocol = { path = "../protocol" }
 stream-input = { path = "../input" }
-uniffi = { version = "0.29", features = ["tokio", "cli"] }
+uniffi = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
