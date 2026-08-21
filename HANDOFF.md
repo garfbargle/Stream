@@ -1,7 +1,7 @@
 # Stream — session handoff
 
 Continue building **Stream**, a low-latency remote-computing system (Jump/Parsec/RustDesk/RemoteApp-class,
-own architecture) at `/Users/codi/Developer/Apps/Stream`. Rust workspace + Tauri v2 desktop apps +
+own architecture). Rust workspace + Tauri v2 desktop apps +
 Kotlin/Compose Android client. Primary target: Galaxy Z Fold in DeX with physical keyboard/mouse,
 controlling macOS/Windows/Linux over the internet — must feel like a local desktop window.
 
@@ -51,6 +51,36 @@ Everything below builds; `cargo test -p <crate>` passes per-crate.
 5. Freshness over completeness everywhere; bounded queues at every stage; acks report what the client
    actually presented; interaction latency measured via input-echo on frames.
 
+## Onboarding and the deployment
+
+The app used to open on "No computers yet" and tell you to go install a host,
+with no link and no command — a dead end, and a pairing flow that could only
+start on the host. There is now a second flow going the other way: the client
+issues a high-entropy code, it travels inside a one-line install command, and
+the host claims it when it first runs. Both flows meet in the same mailbox and
+run the same PAKE, so `crates/pairing/src/transaction.rs` is untouched.
+
+* `apps/hostd` is the host that command installs: headless, file-backed
+  identity, no approval prompt, reads its code from a 0600 file the installer
+  leaves rather than from argv.
+* `scripts/install.sh` is served by the Worker at `/i` (bundled into it, so the
+  script and the service it hands codes to always ship together).
+* `services/edge` is the same control plane as a Cloudflare Worker, deployed at
+  `stream.c0di.com`, which the Android app now points at.
+
+Two implementations of one protocol drift, so the shared formats are pinned by
+fixtures generated from the Rust types (`cargo test -p stream-pairing --test
+edge_fixtures`), and there is a live test that enrolls a real host through the
+real deployment:
+
+```bash
+STREAM_LIVE_API=https://stream.c0di.com \
+  cargo test -p stream-hostcore --test vertical_slice -- --ignored live
+```
+
+That live test is worth keeping green: it caught a bug every in-process test
+missed, because nothing in them hangs up as fast as a real host does.
+
 ## Where to pick up
 
 - `cargo test --workspace` is green and repeatable (~45 s). Two flakes were found and fixed:
@@ -64,8 +94,17 @@ Everything below builds; `cargo test -p <crate>` passes per-crate.
   costs input ~45 ms on loopback (kernel FIFO ahead of input); bulk must be paced (in-flight ≤ rate
   × few ms) or moved to its own connection. Also: the per-channel AEAD sequence check is strict per
   *channel*, so concurrent File streams would need per-stream sequence spaces.
-- Not yet implemented (deliberately, and marked as such — no fakes): Windows and Linux capture/inject
-  backends (`crates/capture/src/platform/mod.rs` returns `Unsupported`), host audio capture
+- **No NAT traversal yet.** No relay is deployed, and nothing fills in
+  `Candidates.reflexive` — `transport::direct::candidates_for` enumerates local
+  interfaces only. Hole punching therefore has nothing to punch at across a
+  NAT, and sessions work on the same LAN but not from outside it. The relay is
+  what unblocks this twice over: it is the fallback path *and* the STUN-lite
+  that observes a peer's real UDP address (docs/service-api.md). Deploying it
+  needs a host with a reachable UDP port. The protocol is already honest about
+  its absence: `SessionCreateReply.relay` is null rather than a placeholder.
+- Not yet implemented (deliberately, and marked as such — no fakes): the Windows
+  capture/inject backend (`crates/capture/src/platform/mod.rs` returns
+  `Unsupported`), host audio capture
   (`crates/hostcore/src/audio.rs`, hosts advertise `audio: false`), file transfer wiring (protocol +
   channel exist), remote-app window sessions beyond capture targets (`docs/remote-apps.md`).
 - Android: `scripts/build-android.sh` (needs `cargo-ndk`, installed) builds the .so + regenerates

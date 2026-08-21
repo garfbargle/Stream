@@ -1,6 +1,6 @@
 # Stream
 
-Low-latency remote computing. Install a host on a computer, pair it once with a six-digit code, and use that computer from Android, macOS, Windows, or Linux — optimized for a Galaxy Z Fold in DeX with a real keyboard and mouse.
+Low-latency remote computing. Open the app, paste one command on the computer you want to reach, and use that computer from Android, macOS, Windows, or Linux — optimized for a Galaxy Z Fold in DeX with a real keyboard and mouse.
 
 The bar: controlling a remote machine should feel like another local desktop window, not like watching a screen.
 
@@ -10,12 +10,12 @@ The bar: controlling a remote machine should feel like another local desktop win
 crates/
   protocol    wire format: channels, messages, versioning
   crypto      device identity, Noise session, per-channel AEAD, PAKE, keystores
-  pairing     six-digit codes, pairing transaction, paired-device store
+  pairing     six-digit + enrollment codes, pairing transaction, paired store
   transport   QUIC links, per-channel queues, relay attach, hole punching
   session     state machine, negotiation, frame acks, echo latency, adaptation
   video       encoder trait, packetizer, keyframe/repair policy
   input       HID keycodes, platform tables, modifier remapping, pressed state
-  capture     capture/inject/enumerate traits + macOS backend (SCK, VideoToolbox, CGEvent)
+  capture     capture/inject/enumerate traits + macOS and Linux backends
   diagnostics rate/throughput/latency estimators
   svc         typed client for the control plane
   hostcore    host orchestration and session driver
@@ -23,10 +23,12 @@ crates/
   mobile-ffi  UniFFI surface for Android
   uniffi-bindgen  Kotlin binding generator, standalone so it links nothing
 services/
-  api         devices, pairing mailbox, presence, signaling
+  api         devices, pairing mailbox, presence, signaling (reference impl)
+  edge        the same protocol as a Cloudflare Worker — the deployment
   relay       opaque QUIC forwarder
 apps/
   host            Tauri host app
+  hostd           headless host: what the install command puts on a computer
   desktop-client  Tauri client (WebCodecs decode)
   android-client  Kotlin/Compose + MediaCodec, DeX-aware
 docs/           architecture, protocol, security, streaming, platform notes, remote apps
@@ -60,6 +62,30 @@ STREAM_API=http://127.0.0.1:8080 cargo run -p stream-desktop-client
 
 Press **Show pairing code** on the host, **Add computer** on the client, type the six digits.
 
+## Setting up a computer
+
+That is the flow for a host that is already installed. The one the app leads
+with is the other way round, because a phone with no computers has no host to
+read a code off:
+
+```
+phone: Add computer → Linux
+   →   curl -fsSL https://stream.c0di.com/i | sh -s -- K7M29XQP4T
+```
+
+The phone asks the service for an enrollment and gets back that command, which
+carries a single-use code good for thirty minutes. Running it installs
+`stream-hostd`, registers the machine, and claims the code; the two then run the
+same PAKE as the six-digit flow through the same mailbox, and the phone opens
+the computer as soon as it comes online. Nothing is typed on either end and
+nothing is approved locally — running the command *was* the decision.
+
+The installer needs no root, verifies its download against the release's SHA256,
+and registers a systemd user service or a LaunchAgent. Re-running it upgrades in
+place without touching the host identity or its paired devices. Linux and macOS
+only: there is no Windows capture backend to install, and the app says so rather
+than offering a command that installs something that cannot capture a screen.
+
 Android:
 
 ```bash
@@ -79,7 +105,9 @@ The ones that encode the product's non-negotiables:
 * `crates/session/src/{state,reassembly,adapt,echo,geometry}.rs` — state machine, freshness policy, adaptation ordering, interaction latency, aspect-preserving geometry.
 * `crates/crypto/src/{handshake,channel,pake}.rs` — identity pinning, replay windows, wrong-code failure.
 * `crates/pairing/src/registry.rs` — single-use codes, expiry, online-guess rate limiting.
-* `services/api/tests/api.rs` — a real PAKE pairing driven through the service mailbox, plus signaling authorization.
+* `services/api/tests/api.rs` — a real PAKE pairing driven through the service mailbox, both flows, plus signaling authorization.
+* `crates/hostcore/tests/vertical_slice.rs` — pairing and enrollment end to end against real services; `--ignored live` runs the enrollment against a real deployment.
+* `crates/pairing/tests/edge_fixtures.rs` — the wire formats `services/edge` reparses in TypeScript, pinned so a change breaks the Rust build first.
 * `services/relay/tests/relay.rs` — relayed streams and datagrams, forged/expired/duplicate grant rejection.
 
 ## Android releases
@@ -111,6 +139,16 @@ Details: [architecture](docs/architecture.md) · [protocol](docs/protocol.md) ·
 
 ## Status
 
-Working end to end: identity, pairing, presence, signaling, relayed and direct QUIC sessions, macOS capture/encode/input, desktop and Android clients, diagnostics.
+Working end to end: identity, pairing (both flows), presence, signaling, relayed and direct QUIC sessions, macOS and Linux capture/encode/input, the headless host and its installer, desktop and Android clients, diagnostics. The control plane is deployed at `stream.c0di.com`.
 
-Not yet implemented, and reported as such rather than stubbed: Windows and Linux **hosts** (clients work), system-audio capture, file transfer UI (the channel and protocol exist), and automatic session attach after `LaunchApp`.
+Not yet implemented, and reported as such rather than stubbed: the Windows
+**host** (the client works), system-audio capture, file transfer UI (the channel
+and protocol exist), and automatic session attach after `LaunchApp`.
+
+**No relay is deployed, and nothing discovers a server-reflexive address yet.**
+`Candidates.reflexive` is never populated — `candidates_for` enumerates local
+interfaces only — so hole punching has nothing to punch at across a NAT. Until a
+relay is running (it doubles as the STUN-lite that fills that field in), sessions
+work on the same LAN and not from outside it. The protocol is ready for both:
+`SessionCreateReply.relay` is null on a relay-less deployment rather than a
+placeholder, so peers can tell the difference.
