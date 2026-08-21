@@ -37,3 +37,5 @@ services/**/data/
 
 # Container build tree (scripts/linux/cargo.sh)
 /target-docker
+# Android container build tree (scripts/android/build.sh)
+/target-android
