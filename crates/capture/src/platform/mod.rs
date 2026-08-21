@@ -1,6 +1,9 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 #[cfg(target_os = "macos")]
 pub fn host_platform() -> crate::Result<crate::HostPlatform> {
     macos::host_platform()
@@ -15,9 +18,7 @@ pub fn host_platform() -> crate::Result<crate::HostPlatform> {
 
 #[cfg(target_os = "linux")]
 pub fn host_platform() -> crate::Result<crate::HostPlatform> {
-    // PipeWire/xdg-desktop-portal + VA-API + uinput backend is not yet
-    // implemented. Documented in docs/platform-notes.md.
-    Err(crate::CaptureError::Unsupported("linux host backend not yet implemented"))
+    linux::host_platform()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

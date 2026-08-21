@@ -27,4 +27,25 @@ objc2-core-graphics = { version = "0.3", features = ["CGEvent", "CGEventTypes", 
 block2 = "0.6"
 dispatch2 = "0.3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Portal (ScreenCast + RemoteDesktop) over D-Bus. `pipewire` feature is left
+# off deliberately: it links libpipewire itself and would collide with the
+# `pipewire` crate below (both declare `links = "pipewire-0.3"`).
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "screencast", "remote_desktop", "clipboard"] }
+pipewire = "0.10"
+libspa = "0.10"
+libspa-sys = "0.10"
+# VA-API: H.264 hardware encode and DMA-BUF import.
+cros-libva = "0.0.13"
+# X11 fallbacks (XTest injection, XFixes cursor, window enumeration). Pure
+# Rust, so no libX11 at build time.
+x11rb = { version = "0.13", features = ["xtest", "xfixes", "randr"] }
+# uinput fallback for sessions with no RemoteDesktop portal backend.
+input-linux = "0.7"
+libc = "0.2"
+png = "0.17"
+tokio = { workspace = true }
+futures = { workspace = true }
+directories = { workspace = true }
+
 [dev-dependencies]

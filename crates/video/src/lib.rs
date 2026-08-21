@@ -7,6 +7,8 @@
 //! * Android: `MediaCodec` in the Kotlin shell (decode)
 //! * Desktop clients: WebCodecs in the Tauri UI layer (decode)
 
+pub mod convert;
+pub mod h264;
 pub mod packetize;
 pub mod policy;
 
