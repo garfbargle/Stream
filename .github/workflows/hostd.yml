@@ -27,16 +27,33 @@ jobs:
         include:
           - target: linux-x86_64
             runner: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+            arch: x86-64
+            native: true
           - target: linux-aarch64
             # A native ARM runner rather than a cross-compile: the Linux host
             # backend links PipeWire, VA-API, D-Bus and xkbcommon, and
             # cross-compiling that C dependency tree is a great deal of pain
             # for a runner GitHub already provides.
             runner: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+            arch: aarch64
+            native: true
           - target: macos-aarch64
             runner: macos-14
+            triple: aarch64-apple-darwin
+            arch: arm64
+            native: true
           - target: macos-x86_64
-            runner: macos-13
+            # Cross-compiled from the arm64 runner rather than built on
+            # macos-13, which GitHub is retiring — jobs asking for it sit
+            # queued indefinitely. The macOS SDK is universal, so this is only
+            # a target flag, and the result is checked with `file` since an
+            # x86_64 binary cannot be run here.
+            runner: macos-14
+            triple: x86_64-apple-darwin
+            arch: x86_64
+            native: false
     steps:
       - uses: actions/checkout@v4
 
@@ -52,20 +69,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.88.0"
+          targets: ${{ matrix.triple }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: hostd-${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release -p stream-hostd
+        run: cargo build --release --target ${{ matrix.triple }} -p stream-hostd
 
       - name: Name and checksum the binary
         id: package
         run: |
           set -euo pipefail
           out="stream-hostd-${{ matrix.target }}"
-          cp target/release/stream-hostd "$out"
+          cp "target/${{ matrix.triple }}/release/stream-hostd" "$out"
           # The installer refuses to install anything it cannot verify, so a
           # missing checksum here is a broken release, not a lax one.
           if command -v sha256sum >/dev/null; then
@@ -73,8 +91,13 @@ jobs:
           else
             shasum -a 256 "$out" > "$out.sha256"
           fi
-          # Assert the installer's own precondition before anyone runs it.
-          ./"$out" --version
+          # The installer will hand this to a machine of exactly this shape,
+          # so check it is that shape before publishing it.
+          file "$out"
+          file "$out" | grep -q "${{ matrix.arch }}" || {
+            echo "::error::$out is not ${{ matrix.arch }}"; exit 1; }
+          # Assert the installer's own precondition, where the binary can run.
+          if [ "${{ matrix.native }}" = "true" ]; then ./"$out" --version; fi
 
       - uses: actions/upload-artifact@v4
         with:
