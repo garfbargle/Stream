@@ -341,8 +341,8 @@ impl Host {
         session_id: String,
         client: stream_svc::PeerSummary,
         client_candidates: stream_transport::Candidates,
-        relay: stream_svc::RelayInfo,
-        grant_b64: String,
+        relay: Option<stream_svc::RelayInfo>,
+        grant_b64: Option<String>,
     ) {
         // Authorization gate: only paired, non-revoked devices may connect.
         let Some(client_id) = DeviceId::from_hex(&client.device_id) else {

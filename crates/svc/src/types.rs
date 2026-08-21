@@ -149,9 +149,14 @@ pub struct SessionCreateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionCreateReply {
     pub session_id: String,
-    pub relay: RelayInfo,
-    /// base64 CBOR RelayGrant for *this* device.
-    pub grant: String,
+    /// The relay to fall back to, or `None` where the deployment has no relay
+    /// and sessions are direct-only. Absent rather than a placeholder address:
+    /// peers must be able to tell "no relay" from "a relay that is down".
+    #[serde(default)]
+    pub relay: Option<RelayInfo>,
+    /// base64 CBOR RelayGrant for *this* device. Present iff `relay` is.
+    #[serde(default)]
+    pub grant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,9 +188,12 @@ pub enum PresenceMsg {
         session_id: String,
         client: PeerSummary,
         candidates: Candidates,
-        relay: RelayInfo,
-        /// base64 CBOR RelayGrant for the host role.
-        grant: String,
+        /// Absent where the deployment has no relay; see `SessionCreateReply`.
+        #[serde(default)]
+        relay: Option<RelayInfo>,
+        /// base64 CBOR RelayGrant for the host role. Present iff `relay` is.
+        #[serde(default)]
+        grant: Option<String>,
     },
     Answer {
         session_id: String,

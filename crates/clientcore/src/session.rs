@@ -222,7 +222,10 @@ impl ClientSession {
         // 2. Signal.
         let created = client.api.session_create(&stream_svc::SessionCreateRequest { host: device_hex.into(), candidates }).await?;
         let sid = SessionId::from_hex(&created.session_id).ok_or_else(|| ClientError::Other("bad session id".into()))?;
-        let grant = stream_svc::presence::decode_grant(&created.grant)?;
+        let grant = match &created.grant {
+            Some(g) => Some(stream_svc::presence::decode_grant(g)?),
+            None => None,
+        };
 
         // 3. Wait for the host's answer (candidates).
         let mut host_candidates = Candidates::default();
@@ -242,18 +245,15 @@ impl ClientSession {
 
         // 4. Establish both paths concurrently; the client decides which the
         //    session runs on (the host adopts whichever we speak on first).
-        let relay_cfg = {
-            let pin = match &created.relay.cert_pin_der {
-                Some(b64) => Some(rustls_pki_types::CertificateDer::from(stream_svc::presence::decode_cert_pin(b64)?)),
-                None => None,
-            };
-            stream_transport::endpoint::relay_client_config(pin)?
+        // A relay needs both halves to be usable. Either missing means this
+        // deployment has none, and the session is direct or nothing.
+        let relay = match (created.relay.clone(), grant) {
+            (Some(r), Some(g)) => Some((r, g)),
+            _ => None,
         };
-        let relay_addr: std::net::SocketAddr = created
-            .relay
-            .addr
-            .parse()
-            .map_err(|_| ClientError::Other(format!("bad relay addr {}", created.relay.addr)))?;
+        if relay.is_none() && !client.config.allow_direct {
+            return Err(ClientError::Other("no relay is configured and direct links are disabled".into()));
+        }
 
         let (cand_tx, cand_rx) = tokio::sync::mpsc::channel::<LinkCandidate>(2);
         if client.config.allow_direct {
@@ -268,10 +268,19 @@ impl ClientSession {
                 }
             });
         }
-        {
+        if let Some((relay, grant)) = relay {
+            let relay_cfg = {
+                let pin = match &relay.cert_pin_der {
+                    Some(b64) => Some(rustls_pki_types::CertificateDer::from(stream_svc::presence::decode_cert_pin(b64)?)),
+                    None => None,
+                };
+                stream_transport::endpoint::relay_client_config(pin)?
+            };
+            let relay_addr: std::net::SocketAddr =
+                relay.addr.parse().map_err(|_| ClientError::Other(format!("bad relay addr {}", relay.addr)))?;
             let ep = ep.clone();
             let tx = cand_tx;
-            let server_name = created.relay.server_name.clone();
+            let server_name = relay.server_name.clone();
             tokio::spawn(async move {
                 let attach = stream_transport::relay::RelayAttach {
                     addr: relay_addr,
@@ -286,6 +295,9 @@ impl ClientSession {
                     Err(e) => tracing::debug!("relay path unavailable: {e}"),
                 }
             });
+        } else {
+            tracing::debug!("no relay configured; direct only");
+            drop(cand_tx);
         }
         // A direct path is worth a short wait; the relay is already proven by
         // the time the grace period starts.

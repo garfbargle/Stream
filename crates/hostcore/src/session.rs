@@ -69,11 +69,19 @@ impl HostSession {
         session_id: String,
         client: PairedDevice,
         client_candidates: Candidates,
-        relay: RelayInfo,
-        grant_b64: String,
+        relay: Option<RelayInfo>,
+        grant_b64: Option<String>,
     ) -> Result<SessionHandle> {
         let sid = SessionId::from_hex(&session_id).ok_or_else(|| HostError::Other("bad session id".into()))?;
-        let grant = stream_svc::presence::decode_grant(&grant_b64).map_err(HostError::Svc)?;
+        // A relay needs both halves to be usable. Either missing means this
+        // deployment has none, and the session is direct or nothing.
+        let relay = match (relay, grant_b64) {
+            (Some(r), Some(g)) => Some((r, stream_svc::presence::decode_grant(&g).map_err(HostError::Svc)?)),
+            _ => None,
+        };
+        if relay.is_none() && !host.config.allow_direct {
+            return Err(HostError::Other("no relay is configured and direct links are disabled".into()));
+        }
 
         // One UDP endpoint for both punching and relay dialing.
         let ep = stream_transport::endpoint::peer_endpoint(host.config.bind)?;
@@ -92,18 +100,6 @@ impl HostSession {
         // decided here: the client picks, and we adopt whichever link actually
         // delivers the first control message. Deciding on establishment order
         // instead would let the two sides keep different links.
-        let relay_cfg = {
-            let pin = match &relay.cert_pin_der {
-                Some(b64) => Some(rustls_der(stream_svc::presence::decode_cert_pin(b64).map_err(HostError::Svc)?)),
-                None => None,
-            };
-            stream_transport::endpoint::relay_client_config(pin)?
-        };
-        let relay_addr: std::net::SocketAddr = relay
-            .addr
-            .parse()
-            .map_err(|_| HostError::Other(format!("bad relay addr {}", relay.addr)))?;
-
         let (cand_tx, cand_rx) = mpsc::channel::<LinkCandidate>(2);
         if host.config.allow_direct {
             let ep = ep.clone();
@@ -117,7 +113,16 @@ impl HostSession {
                 }
             });
         }
-        {
+        if let Some((relay, grant)) = relay {
+            let relay_cfg = {
+                let pin = match &relay.cert_pin_der {
+                    Some(b64) => Some(rustls_der(stream_svc::presence::decode_cert_pin(b64).map_err(HostError::Svc)?)),
+                    None => None,
+                };
+                stream_transport::endpoint::relay_client_config(pin)?
+            };
+            let relay_addr: std::net::SocketAddr =
+                relay.addr.parse().map_err(|_| HostError::Other(format!("bad relay addr {}", relay.addr)))?;
             let ep = ep.clone();
             let tx = cand_tx;
             let server_name = relay.server_name.clone();
@@ -135,6 +140,9 @@ impl HostSession {
                     Err(e) => tracing::debug!("relay path unavailable: {e}"),
                 }
             });
+        } else {
+            tracing::debug!("no relay configured; direct only");
+            drop(cand_tx);
         }
 
         let (link, m1, mut handshake_rx) =

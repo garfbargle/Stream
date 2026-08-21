@@ -108,8 +108,8 @@ pub async fn create(
             platform: client_rec.map(|d| d.platform).unwrap_or_default(),
         },
         candidates: req.candidates,
-        relay: relay_info(&state),
-        grant: b64(&host_grant),
+        relay: Some(relay_info(&state)),
+        grant: Some(b64(&host_grant)),
     };
     presence
         .tx
@@ -117,7 +117,7 @@ pub async fn create(
         .await
         .map_err(|_| ApiError::conflict("that computer just went offline"))?;
 
-    Ok(Json(SessionCreateReply { session_id, relay: relay_info(&state), grant: b64(&client_grant) }))
+    Ok(Json(SessionCreateReply { session_id, relay: Some(relay_info(&state)), grant: Some(b64(&client_grant)) }))
 }
 
 pub async fn get(
