@@ -165,6 +165,7 @@ export class Hub extends DurableObject<Env> {
   private async dropSession(s: Session, key = `sess:${s.id}`): Promise<void> {
     await this.ctx.storage.delete(key);
     if (s.code) await this.ctx.storage.delete(`code:${s.code}`);
+    await this.ctx.storage.delete([`pend:${s.id}:host`, `pend:${s.id}:client`]);
   }
 
   // --------------------------------------------------------------- devices
@@ -496,6 +497,18 @@ export class Hub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["mailbox", `sess:${id}`, `mrole:${id}:${role}`]);
     const attachment: MailboxAttachment = { session: id, role, device: caller.device };
     server.serializeAttachment(attachment);
+
+    // Anything the peer sent before this role attached. The two flows attach
+    // in opposite orders — an enrolling client learns of the claim by polling
+    // and can send its first PAKE frame while the host is still opening its
+    // socket — and a mailbox that only forwards to whoever is currently
+    // listening would drop it, leaving both sides waiting on each other.
+    const key = `pend:${id}:${role}`;
+    const held = (await this.ctx.storage.get<string[]>(key)) ?? [];
+    if (held.length) {
+      await this.ctx.storage.delete(key);
+      for (const frame of held) server.send(base64ToBytes(frame));
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -503,12 +516,28 @@ export class Hub extends DurableObject<Env> {
   private async onMailboxMessage(_ws: WebSocket, att: MailboxAttachment, data: ArrayBuffer): Promise<void> {
     const other = att.role === "host" ? "client" : "host";
     // Forward first: the peer is waiting on this byte-for-byte, and none of
-    // the bookkeeping below should sit in front of it. A closed peer simply
-    // means it finished already.
-    try {
-      this.ctx.getWebSockets(`mrole:${att.session}:${other}`)[0]?.send(data);
-    } catch {
-      /* peer hung up */
+    // the bookkeeping below should sit in front of it.
+    const peer = this.ctx.getWebSockets(`mrole:${att.session}:${other}`)[0];
+    let delivered = false;
+    if (peer) {
+      try {
+        peer.send(data);
+        delivered = true;
+      } catch {
+        /* peer hung up mid-send */
+      }
+    }
+    if (!delivered) {
+      // Either the peer has not attached yet, or it finished and hung up. Hold
+      // the frame: `dropSession` clears these, so a finished pairing leaves
+      // nothing behind, and a peer yet to arrive still gets its mail.
+      const key = `pend:${att.session}:${other}`;
+      const queued = (await this.ctx.storage.get<string[]>(key)) ?? [];
+      // Bounded, so a peer that never arrives cannot grow storage without end.
+      if (queued.length < 32) {
+        queued.push(bytesToBase64(new Uint8Array(data)));
+        await this.ctx.storage.put(key, queued);
+      }
     }
 
     let tag: string | null = null;
@@ -769,6 +798,19 @@ export class Hub extends DurableObject<Env> {
 function expired(s: Session, now: number): boolean {
   if (s.peer !== null) return now - (s.claimed_at ?? s.created) > CLAIMED_TTL_MS;
   return now - s.created > (s.flow === "enrollment" ? ENROLL_TTL_MS : CODE_TTL_MS);
+}
+
+function bytesToBase64(b: Uint8Array): string {
+  let s = "";
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s);
+}
+
+function base64ToBytes(s: string): Uint8Array {
+  const raw = atob(s);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
 }
 
 function randomHex(bytes: number): string {

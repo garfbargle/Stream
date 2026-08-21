@@ -144,6 +144,7 @@ impl Harness {
         wait_for(Duration::from_secs(5), || (!self.host.store.list().is_empty()).then_some(()))
             .await
             .expect("host recorded the pairing");
+        self.wait_server_pairing().await;
     }
 
     /// Open an enrollment from the client, as the phone's "Add computer" does.
@@ -176,6 +177,7 @@ impl Harness {
             Some(HostEvent::Paired(_)) => {}
             other => panic!("host did not record the pairing: {other:?}"),
         }
+        self.wait_server_pairing().await;
     }
 
     /// Claim a code expecting it to be refused; returns the reason.
@@ -184,6 +186,25 @@ impl Harness {
         match self.wait_host(Duration::from_secs(20), |e| matches!(e, HostEvent::EnrollmentFailed { .. } | HostEvent::Paired(_))).await {
             Some(HostEvent::EnrollmentFailed { message, .. }) => message,
             other => panic!("expected the claim to be refused, got {other:?}"),
+        }
+    }
+
+    /// Wait until the *service* has recorded the pairing, not merely both
+    /// peers. The two are not the same moment: each peer records its side as
+    /// soon as the PAKE settles, while the service's row lands when the second
+    /// `Done` reaches the mailbox. `/v1/sessions` answers 403 until it has, so
+    /// connecting straight after a local `Paired` is a race — one this harness
+    /// used to lose whenever the machine was busy.
+    pub async fn wait_server_pairing(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(reply) = self.client.api.computers(None).await {
+                if reply.computers.iter().any(|c| c.device_id == self.host_device_id) {
+                    return;
+                }
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the service never recorded the pairing");
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

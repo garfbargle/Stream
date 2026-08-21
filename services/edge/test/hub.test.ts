@@ -16,6 +16,7 @@ import fixtures from "./fixtures.json";
 const PAKE_A = Uint8Array.from(Buffer.from(fixtures.pair_msgs.pake_a, "hex"));
 const DONE = Uint8Array.from(Buffer.from(fixtures.pair_msgs.done, "hex"));
 const ABORT = Uint8Array.from(Buffer.from(fixtures.pair_msgs.abort, "hex"));
+const PAKE_B = Uint8Array.from(Buffer.from(fixtures.pair_msgs.pake_b, "hex"));
 
 let seed = 0;
 const newDevice = () => Device.fromSeed((seed = (seed + 1) % 251) + 1);
@@ -209,6 +210,33 @@ describe("the pairing mailbox", () => {
     clientWs.send(PAKE_A);
     const got = new Uint8Array((await arrived) as ArrayBuffer);
     expect(Array.from(got)).toEqual(Array.from(PAKE_A));
+  });
+
+  it("holds a frame sent before the other role attaches", async () => {
+    // The enrollment flow attaches in the opposite order to the six-digit one:
+    // the client learns of the claim by polling and can speak while the host
+    // is still opening its socket. Forwarding only to whoever is currently
+    // listening would drop that frame and hang both sides.
+    const clientWs = await socket(phone, `/v1/pair/${enrollId}/ws?role=client`);
+    clientWs.send(PAKE_A);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const hostWs = await socket(computer, `/v1/pair/${enrollId}/ws?role=host`);
+    const got = new Uint8Array((await nextMessage(hostWs)) as ArrayBuffer);
+    expect(Array.from(got)).toEqual(Array.from(PAKE_A));
+  });
+
+  it("keeps held frames in order", async () => {
+    const clientWs = await socket(phone, `/v1/pair/${enrollId}/ws?role=client`);
+    clientWs.send(PAKE_A);
+    clientWs.send(PAKE_B);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const hostWs = await socket(computer, `/v1/pair/${enrollId}/ws?role=host`);
+    const first = new Uint8Array((await nextMessage(hostWs)) as ArrayBuffer);
+    const second = new Uint8Array((await nextMessage(hostWs)) as ArrayBuffer);
+    expect(Array.from(first)).toEqual(Array.from(PAKE_A));
+    expect(Array.from(second)).toEqual(Array.from(PAKE_B));
   });
 
   it("records the pairing only when both sides report Done", async () => {

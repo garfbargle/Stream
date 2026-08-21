@@ -105,6 +105,14 @@ pub struct Mailbox {
     pub client_tx: broadcast::Sender<Vec<u8>>,
     pub host_device: parking_lot::Mutex<Option<String>>,
     pub client_device: parking_lot::Mutex<Option<String>>,
+    /// Frames that arrived for a role before that role attached. A mailbox
+    /// that only forwards to whoever is currently listening is not a mailbox,
+    /// and the two flows attach in opposite orders: with a host code the host
+    /// is waiting long before the client claims, but an enrolling client
+    /// learns of the claim by polling and can send its first PAKE message
+    /// while the host is still opening its socket.
+    pub host_pending: parking_lot::Mutex<Vec<Vec<u8>>>,
+    pub client_pending: parking_lot::Mutex<Vec<Vec<u8>>>,
     /// Set once each side reports completion; the pairing row lands when both do.
     pub host_done: parking_lot::Mutex<bool>,
     pub client_done: parking_lot::Mutex<bool>,
@@ -118,6 +126,8 @@ impl Mailbox {
             client_tx: broadcast::channel(32).0,
             host_device: parking_lot::Mutex::new(host),
             client_device: parking_lot::Mutex::new(client),
+            host_pending: parking_lot::Mutex::new(Vec::new()),
+            client_pending: parking_lot::Mutex::new(Vec::new()),
             host_done: parking_lot::Mutex::new(false),
             client_done: parking_lot::Mutex::new(false),
         }

@@ -108,13 +108,33 @@ pub async fn ws(
 /// Relay bytes between the two roles; watch only for terminal tags.
 async fn pump(socket: WebSocket, state: Arc<AppState>, session_id: String, mailbox: Arc<Mailbox>, is_host: bool) {
     let (mut sink, mut stream) = socket.split();
-    // Inbound from this role goes to the *other* role's channel.
-    let (out_tx, inbound_of_peer) = if is_host {
-        (mailbox.client_tx.clone(), mailbox.host_tx.subscribe())
+    // Inbound from this role goes to the *other* role's channel. Subscribe
+    // before draining what was held for us, so a frame arriving in between
+    // goes through the channel rather than into a buffer nobody reads again.
+    let (out_tx, inbound_of_peer, my_pending, peer_pending) = if is_host {
+        (mailbox.client_tx.clone(), mailbox.host_tx.subscribe(), &mailbox.host_pending, &mailbox.client_pending)
     } else {
-        (mailbox.host_tx.clone(), mailbox.client_tx.subscribe())
+        (mailbox.host_tx.clone(), mailbox.client_tx.subscribe(), &mailbox.client_pending, &mailbox.host_pending)
     };
     let mut inbound_of_peer = inbound_of_peer;
+
+    // Whatever the peer sent before this role attached. Taken into a local
+    // first: a guard in the `for` expression would be held across every await
+    // in the loop body.
+    let held: Vec<Vec<u8>> = std::mem::take(&mut *my_pending.lock());
+    for bytes in held {
+        if sink.send(Message::Binary(bytes.into())).await.is_err() {
+            return;
+        }
+    }
+
+    // `broadcast::send` fails exactly when the peer has no socket attached,
+    // which is the signal to hold the frame rather than drop it.
+    let relay = |bytes: Vec<u8>| {
+        if let Err(broadcast::error::SendError(bytes)) = out_tx.send(bytes) {
+            peer_pending.lock().push(bytes);
+        }
+    };
 
     loop {
         tokio::select! {
@@ -124,7 +144,7 @@ async fn pump(socket: WebSocket, state: Arc<AppState>, session_id: String, mailb
                     match PairMsg::decode(&b) {
                         Ok(PairMsg::Done) => {
                             if is_host { *mailbox.host_done.lock() = true } else { *mailbox.client_done.lock() = true }
-                            let _ = out_tx.send(b.to_vec());
+                            relay(b.to_vec());
                             if *mailbox.host_done.lock() && *mailbox.client_done.lock() {
                                 // Both ends are known by now: each had to
                                 // authenticate as its role to get this far.
@@ -138,13 +158,11 @@ async fn pump(socket: WebSocket, state: Arc<AppState>, session_id: String, mailb
                             }
                         }
                         Ok(PairMsg::Abort { .. }) => {
-                            let _ = out_tx.send(b.to_vec());
+                            relay(b.to_vec());
                             finish(&state, &session_id);
                             break;
                         }
-                        _ => {
-                            let _ = out_tx.send(b.to_vec());
-                        }
+                        _ => relay(b.to_vec()),
                     }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

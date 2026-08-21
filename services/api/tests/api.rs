@@ -580,3 +580,54 @@ async fn cancelling_an_enrollment_stops_the_command_working() {
     assert_eq!(status, 200);
     assert_eq!(st["state"], "expired");
 }
+
+#[tokio::test]
+async fn the_mailbox_holds_frames_sent_before_the_peer_attaches() {
+    // The enrollment flow attaches in the opposite order to the six-digit one.
+    // With a host code the host is already waiting when the client claims; an
+    // enrolling client learns of the claim by *polling* and can open its
+    // socket and send PakeA while the host is still opening its own. A mailbox
+    // that only forwards to whoever happens to be listening loses that frame,
+    // and both sides then wait for each other until the pairing expires.
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let s = start().await;
+    let client_id = Identity::generate();
+    let host_id = Identity::generate();
+    s.register(&client_id, "Fold", "client").await;
+    s.register(&host_id, "Studio", "host").await;
+
+    let (_, enroll) = s.post(&client_id, "/v1/enroll/start", serde_json::json!({})).await;
+    let enroll_id = enroll["enroll_id"].as_str().unwrap().to_string();
+    let code = enroll["code"].as_str().unwrap().to_string();
+    s.post(&host_id, "/v1/enroll/claim", serde_json::json!({"code": code})).await;
+
+    // Client first, and it speaks immediately — before the host has attached.
+    let mut client_ws = s.ws(&client_id, &format!("/v1/pair/{enroll_id}/ws?role=client")).await;
+    let sid = SessionId::from_hex(&enroll_id).unwrap();
+    let (_cm, first) = ClientPairing::start(client_id.clone(), "Fold", "android", &code, sid.0);
+    let sent = first.encode();
+    client_ws.send(Message::Binary(sent.clone().into())).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The host attaches afterwards and must still receive it.
+    let mut host_ws = s.ws(&host_id, &format!("/v1/pair/{enroll_id}/ws?role=host")).await;
+    let received = tokio::time::timeout(Duration::from_secs(3), host_ws.next())
+        .await
+        .expect("the frame sent before attaching must still be delivered")
+        .expect("socket open")
+        .expect("no error");
+    let Message::Binary(bytes) = received else { panic!("expected a binary frame") };
+    assert_eq!(bytes.as_ref(), sent.as_slice(), "delivered verbatim, not re-encoded");
+
+    // And the transaction carries on normally from there.
+    let mut hm = HostPairing::new(host_id.clone(), "Studio", "linux", &code, sid.0, false);
+    let (out, _) = hm.handle(PairMsg::decode(&bytes).unwrap()).unwrap();
+    for m in out {
+        host_ws.send(Message::Binary(m.encode().into())).await.unwrap();
+    }
+    let back = tokio::time::timeout(Duration::from_secs(3), client_ws.next()).await.unwrap().unwrap().unwrap();
+    let Message::Binary(b) = back else { panic!("expected a binary frame") };
+    assert!(matches!(PairMsg::decode(&b).unwrap(), PairMsg::PakeB(_)), "the client should get the host's PAKE reply");
+}
