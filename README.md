@@ -145,10 +145,18 @@ Not yet implemented, and reported as such rather than stubbed: the Windows
 **host** (the client works), system-audio capture, file transfer UI (the channel
 and protocol exist), and automatic session attach after `LaunchApp`.
 
-**No relay is deployed, and nothing discovers a server-reflexive address yet.**
-`Candidates.reflexive` is never populated — `candidates_for` enumerates local
-interfaces only — so hole punching has nothing to punch at across a NAT. Until a
-relay is running (it doubles as the STUN-lite that fills that field in), sessions
-work on the same LAN and not from outside it. The protocol is ready for both:
-`SessionCreateReply.relay` is null on a relay-less deployment rather than a
-placeholder, so peers can tell the difference.
+**Direct sessions cross NATs; no relay is deployed.** Each peer learns its own
+public UDP address by sending a STUN Binding Request from the very socket QUIC
+will use (`transport::stun`), advertises it as `Candidates.reflexive`, and both
+sides punch at it. That covers the common case — a NAT that reuses one mapping
+per socket, which is most home routers.
+
+It does not cover every case, and nothing pretends otherwise. Where a NAT
+allocates a fresh mapping per destination (address-dependent, historically
+"symmetric"), no advertised address can work; the probe detects that and
+advertises nothing rather than a fiction, and such a session needs a relay.
+`services/relay` is written and tested but runs nowhere, so those sessions fail
+instead of falling back. `SessionCreateReply.relay` is null on a relay-less
+deployment rather than a placeholder, so peers can tell the difference.
+Deploying it needs a host with a reachable inbound UDP port — which Cloudflare
+does not offer (see HANDOFF.md), so it wants a small VPS.

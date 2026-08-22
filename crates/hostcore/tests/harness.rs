@@ -31,11 +31,19 @@ pub struct Options {
     /// starting one in-process. Used to check a real deployment answers the
     /// same protocol the in-process service does.
     pub api_base: Option<String>,
+    /// What both peers bind their UDP socket to. Loopback by default (see the
+    /// note where it is used); reflexive discovery needs a real interface,
+    /// because a socket bound to 127.0.0.1 cannot reach a STUN server at all.
+    pub bind: std::net::SocketAddr,
+    /// STUN servers for reflexive discovery. Empty by default: the in-process
+    /// tests punch over loopback, where a probe could only ever time out and
+    /// slow every test down by the STUN budget.
+    pub stun_servers: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { allow_direct: true, api_base: None }
+        Self { allow_direct: true, api_base: None, bind: "127.0.0.1:0".parse().unwrap(), stun_servers: Vec::new() }
     }
 }
 
@@ -82,12 +90,13 @@ impl Harness {
                 device_name: "Test Studio".into(),
                 data_dir: dir.join("host"),
                 require_pairing_approval: false,
-                // Loopback, not the LAN address: on macOS a content-filter
-                // network extension can hold new UDP flows through the
-                // machine's own interface address for seconds (see
+                // Loopback by default, not the LAN address: on macOS a
+                // content-filter network extension can hold new UDP flows
+                // through the machine's own interface address for seconds (see
                 // docs/platform-notes.md), which is environment, not Stream.
-                bind: "127.0.0.1:0".parse().unwrap(),
+                bind: opts.bind,
                 allow_direct: opts.allow_direct,
+                stun_servers: opts.stun_servers.clone(),
             },
             rand::random(),
             host_ev_tx,
@@ -99,7 +108,14 @@ impl Harness {
         // --- client
         let (client_ev_tx, client_ev_rx) = mpsc::channel(64);
         let client = Client::with_seed(
-            ClientConfig { api_base, device_name: "Test Fold".into(), data_dir: dir.join("client"), bind: "127.0.0.1:0".parse().unwrap(), allow_direct: opts.allow_direct },
+            ClientConfig {
+                api_base,
+                device_name: "Test Fold".into(),
+                data_dir: dir.join("client"),
+                bind: opts.bind,
+                allow_direct: opts.allow_direct,
+                stun_servers: opts.stun_servers.clone(),
+            },
             rand::random(),
             client_ev_tx,
         )
@@ -206,6 +222,21 @@ impl Harness {
             assert!(tokio::time::Instant::now() < deadline, "the service never recorded the pairing");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Stop both peers and let their sockets close.
+    ///
+    /// In-process tests can skip this — the service dies with the test binary.
+    /// Against a *shared* deployment it matters: nothing else ends a harness,
+    /// so a finished test would otherwise leave a host holding a presence
+    /// WebSocket and a client long-polling `/v1/computers` for the rest of the
+    /// run, competing with every test that follows for the same Durable Object.
+    pub async fn shutdown(&self) {
+        let _ = self.client_cmd.send(ClientCommand::Shutdown).await;
+        let _ = self.host_cmd.send(HostCommand::Shutdown).await;
+        // Long enough for both run loops to drop their sockets, short enough
+        // not to be felt.
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
     pub fn host_paired_devices(&self) -> Vec<PairedDevice> {

@@ -59,6 +59,11 @@ impl SessionHandle {
     }
 }
 
+/// Ceiling on reflexive discovery. It normally finishes in one round trip
+/// (~50 ms); this only bites when a STUN server is unreachable, and both peers
+/// are waiting on it, so it is deliberately far below the punch budget.
+const STUN_TIMEOUT: Duration = Duration::from_millis(1500);
+
 pub struct HostSession;
 
 impl HostSession {
@@ -83,10 +88,25 @@ impl HostSession {
             return Err(HostError::Other("no relay is configured and direct links are disabled".into()));
         }
 
-        // One UDP endpoint for both punching and relay dialing.
-        let ep = stream_transport::endpoint::peer_endpoint(host.config.bind)?;
+        // One UDP endpoint for both punching and relay dialing. The reflexive
+        // probe runs on that socket before quinn takes it, so what we advertise
+        // is this socket's own NAT mapping — the address the client's packets
+        // will actually arrive on. It costs one round trip to a STUN server,
+        // paid before the answer goes out because the answer is what carries it.
+        let (ep, reflexive) = stream_transport::endpoint::peer_endpoint_with_reflexive(
+            host.config.bind,
+            if host.config.allow_direct { &host.config.stun_servers } else { &[] },
+            STUN_TIMEOUT,
+        )
+        .await?;
+        if let Some(r) = &reflexive {
+            tracing::debug!(addr = %r.addr, mapping = ?r.mapping, "reflexive address");
+        }
         let my_candidates = if host.config.allow_direct {
-            Candidates { addrs: stream_transport::direct::candidates_for(ep.local_addr()?), reflexive: None }
+            Candidates {
+                addrs: stream_transport::direct::candidates_for(ep.local_addr()?),
+                reflexive: reflexive.and_then(|r| r.advertisable()),
+            }
         } else {
             Candidates::default()
         };

@@ -7,11 +7,13 @@ pub mod endpoint;
 pub mod link;
 pub mod queue;
 pub mod relay;
+pub mod stun;
 
 pub mod adopt;
 
 pub use adopt::{adopt_by_first_message, LinkCandidate};
 pub use direct::{Candidates, PunchRole};
+pub use stun::{Mapping, Reflexive};
 pub use link::{ExtraStream, FrameReader, FrameWriter, Link, LinkStats};
 pub use queue::{PushResult, QueueStats, SendQueue};
 

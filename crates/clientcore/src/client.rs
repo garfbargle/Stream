@@ -24,12 +24,21 @@ pub struct ClientConfig {
     /// Attempt direct (hole-punched) links. `false` = relay only: no local
     /// addresses are advertised and no punching happens.
     pub allow_direct: bool,
+    /// STUN servers asked, on the peer socket itself, for the address this
+    /// client's NAT presents it at — the address a host on another network
+    /// punches toward. Empty disables the probe.
+    pub stun_servers: Vec<String>,
 }
 
 impl ClientConfig {
     /// The default peer-link bind: every interface, ephemeral port.
     pub fn default_bind() -> std::net::SocketAddr {
         "0.0.0.0:0".parse().unwrap()
+    }
+    /// The default STUN servers. Two operators, so that agreeing answers say
+    /// something about the NAT rather than about one server.
+    pub fn default_stun_servers() -> Vec<String> {
+        stream_transport::stun::DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect()
     }
 }
 

@@ -441,7 +441,7 @@ async fn live_deployment_enrolls_and_streams() {
         panic!("set STREAM_LIVE_API to the deployment to test, e.g. https://stream.c0di.com");
     };
     stream_hostcore::session::set_platform_factory(test_platform);
-    let h = harness::Harness::start_with(harness::Options { allow_direct: true, api_base: Some(api_base) }).await;
+    let h = harness::Harness::start_with(harness::Options { allow_direct: true, api_base: Some(api_base), ..Default::default() }).await;
 
     let (code, command) = h.client_start_enrollment().await;
     // The deployment composes this itself, so it is the real command a user
@@ -473,6 +473,158 @@ async fn live_deployment_enrolls_and_streams() {
     assert!(frames >= 3, "expected video through the live deployment, got {frames} frames");
     assert_eq!(control.stats().link, "direct", "no relay is deployed, so this must be direct");
     control.disconnect("live test done");
+    h.shutdown().await;
 }
 
 mod harness;
+
+/// The reflexive half of NAT traversal, through the deployment that will
+/// actually carry it.
+///
+/// `live_deployment_enrolls_and_streams` above binds loopback, so its peers
+/// could always reach each other and its "direct" link proves nothing about
+/// NAT. This one binds a real interface, discovers each peer's public address
+/// from a real STUN server, and then checks the two things that have to be
+/// true before a phone on mobile data can reach a host behind a home NAT:
+///
+///  1. the host's public address survives the round trip through the live
+///     control plane — Rust `Candidates` → presence WebSocket → Durable Object
+///     → HTTPS long-poll → client, with `reflexive` intact and not flattened
+///     to `null` by either implementation of the protocol;
+///  2. punching at *only* that address, with every local candidate withheld,
+///     actually reaches the host.
+///
+/// (2) needs a router that hairpins, since both peers are behind the same NAT
+/// here. Where that does not hold the test says so rather than quietly proving
+/// less than it claims.
+///
+///   STREAM_LIVE_API=https://stream.c0di.com \
+///     cargo test -p stream-hostcore --test vertical_slice -- --ignored reflexive --nocapture
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a deployed control plane and the internet; set STREAM_LIVE_API"]
+async fn live_peers_reach_each_other_at_the_reflexive_address_the_deployment_carried() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info,stream_hostcore=debug,stream_transport=debug".into()))
+        .try_init();
+    let Ok(api_base) = std::env::var("STREAM_LIVE_API") else {
+        panic!("set STREAM_LIVE_API to the deployment to test, e.g. https://stream.c0di.com");
+    };
+    let stun: Vec<String> = stream_transport::stun::DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect();
+
+    stream_hostcore::session::set_platform_factory(test_platform);
+    let h = harness::Harness::start_with(harness::Options {
+        allow_direct: true,
+        api_base: Some(api_base),
+        // A real interface, not loopback: a socket bound to 127.0.0.1 cannot
+        // reach a STUN server, so this test is meaningless without it.
+        bind: "0.0.0.0:0".parse().unwrap(),
+        stun_servers: stun.clone(),
+    })
+    .await;
+    let (code, _command) = h.client_start_enrollment().await;
+    h.host_claim_enrollment(&code).await;
+
+    // Signal by hand rather than through `client_connect`, because the point is
+    // to inspect the candidates that crossed the wire — which the session
+    // driver, quite reasonably, keeps to itself.
+    let (ep, mine) = stream_transport::endpoint::peer_endpoint_with_reflexive("0.0.0.0:0".parse().unwrap(), &stun, Duration::from_secs(5))
+        .await
+        .expect("endpoint");
+    let my_reflexive = mine
+        .and_then(|r| r.advertisable())
+        .expect("this client learned no usable public address; check outbound UDP to port 3478");
+    assert_public(my_reflexive, "client");
+
+    let created = h
+        .client
+        .api
+        .session_create(&stream_svc::SessionCreateRequest {
+            host: h.host_device_id.clone(),
+            // Local addresses withheld on purpose: the host is given nothing
+            // but our public address to punch back at.
+            candidates: stream_transport::Candidates { addrs: vec![], reflexive: Some(my_reflexive) },
+        })
+        .await
+        .expect("the deployment opened a session");
+    assert!(
+        created.relay.is_none() && created.grant.is_none(),
+        "this deployment has no relay, so both halves must be absent rather than a placeholder"
+    );
+
+    let mut answered = None;
+    for _ in 0..3 {
+        let got = h.client.api.session_get(&created.session_id, 10).await.expect("session poll");
+        match got.state {
+            stream_svc::SessionAnswerState::Answered => {
+                answered = got.host_candidates;
+                break;
+            }
+            stream_svc::SessionAnswerState::Rejected => panic!("the host declined the session"),
+            stream_svc::SessionAnswerState::Pending => continue,
+        }
+    }
+    let host_candidates = answered.expect("the host never answered through the deployment");
+    let host_reflexive = host_candidates
+        .reflexive
+        .expect("the host advertised no reflexive address — this is the gap this test exists to catch");
+    eprintln!("host advertised {host_reflexive} through the deployment (local: {:?})", host_candidates.addrs);
+    assert_public(host_reflexive, "host");
+    assert!(
+        !host_candidates.addrs.contains(&host_reflexive),
+        "the reflexive address is just a local interface address; nothing was translated"
+    );
+
+    if !hairpins(&stun).await {
+        panic!(
+            "the host's public address arrived through the deployment intact, but this router does not \
+             hairpin UDP, so two peers behind it cannot punch to each other's public address. Run the \
+             punch half from a second network."
+        );
+    }
+
+    // Punch at the address the deployment handed us and nothing else.
+    let link = stream_transport::direct::punch(
+        ep,
+        stream_transport::PunchRole::Client,
+        stream_transport::Candidates { addrs: vec![], reflexive: Some(host_reflexive) },
+        Duration::from_secs(15),
+    )
+    .await
+    .expect("punching at the address the deployment carried reached the host");
+    assert_eq!(link.kind(), stream_protocol::diagnostics::LinkKind::Direct);
+    link.close("reflexive punch confirmed");
+    h.shutdown().await;
+}
+
+/// A reflexive address is only worth advertising if a peer on the internet
+/// could send to it. Everything here would be true of a LAN address too, which
+/// is exactly the failure this catches.
+fn assert_public(addr: std::net::SocketAddr, what: &str) {
+    assert!(!addr.ip().is_loopback(), "{what} reflexive address is loopback: {addr}");
+    assert!(!addr.ip().is_unspecified(), "{what} reflexive address is unspecified: {addr}");
+    if let std::net::IpAddr::V4(v4) = addr.ip() {
+        assert!(!v4.is_private(), "{what} reflexive address is RFC1918, so no STUN server saw it: {addr}");
+    }
+}
+
+/// Does this router loop a packet addressed to its own public address back in?
+/// Raw UDP, so a router that does not is reported as a router problem rather
+/// than surfacing later as an unexplained QUIC timeout.
+async fn hairpins(stun: &[String]) -> bool {
+    let (Ok(a), Ok(b)) = (tokio::net::UdpSocket::bind("0.0.0.0:0").await, tokio::net::UdpSocket::bind("0.0.0.0:0").await) else {
+        return false;
+    };
+    let (Some(ra), Some(rb)) = (
+        stream_transport::stun::observe(&a, stun, Duration::from_secs(5)).await,
+        stream_transport::stun::observe(&b, stun, Duration::from_secs(5)).await,
+    ) else {
+        return false;
+    };
+    for _ in 0..5 {
+        let _ = a.send_to(b"hairpin", rb.addr).await;
+        let _ = b.send_to(b"hairpin", ra.addr).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    let mut buf = [0u8; 64];
+    tokio::time::timeout(Duration::from_secs(2), a.recv_from(&mut buf)).await.is_ok()
+}

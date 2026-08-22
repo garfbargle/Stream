@@ -199,6 +199,11 @@ impl SessionControl {
     }
 }
 
+/// Ceiling on reflexive discovery. It normally finishes in one round trip
+/// (~50 ms); this only bites when a STUN server is unreachable, and both peers
+/// are waiting on it, so it is deliberately far below the punch budget.
+const STUN_TIMEOUT: Duration = Duration::from_millis(1500);
+
 pub struct ClientSession;
 
 impl ClientSession {
@@ -210,11 +215,25 @@ impl ClientSession {
             .filter(|d| !d.revoked)
             .ok_or_else(|| ClientError::Other("not paired with this computer".into()))?;
 
-        // 1. Endpoint + candidates.
-        let ep = stream_transport::endpoint::peer_endpoint(client.config.bind)?;
+        // 1. Endpoint + candidates. The reflexive probe runs on the peer socket
+        //    before quinn owns it, so the address we advertise is that socket's
+        //    NAT mapping and not some other socket's. Off a LAN it is the only
+        //    candidate the host can reach us at.
+        let (ep, reflexive) = stream_transport::endpoint::peer_endpoint_with_reflexive(
+            client.config.bind,
+            if client.config.allow_direct { &client.config.stun_servers } else { &[] },
+            STUN_TIMEOUT,
+        )
+        .await?;
+        if let Some(r) = &reflexive {
+            tracing::debug!(addr = %r.addr, mapping = ?r.mapping, "reflexive address");
+        }
         let local = ep.local_addr().map_err(stream_transport::TransportError::Io)?;
         let candidates = if client.config.allow_direct {
-            Candidates { addrs: stream_transport::direct::candidates_for(local), reflexive: None }
+            Candidates {
+                addrs: stream_transport::direct::candidates_for(local),
+                reflexive: reflexive.and_then(|r| r.advertisable()),
+            }
         } else {
             Candidates::default()
         };

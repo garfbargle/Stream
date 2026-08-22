@@ -75,13 +75,42 @@ Hosts hold a WebSocket `GET /v1/presence/ws`. Text frames JSON:
 ```
 host → api : {"t":"hello","name":..,"platform":..,"caps":{...},"candidates":{"addrs":[...]}}
 host → api : {"t":"ping"}                         every 20 s
-api → host  : {"t":"pong","reflexive":"1.2.3.4:5000"}   (observed UDP addr comes from the relay STUN-lite; here we return the WS peer IP)
+api → host  : {"t":"pong","reflexive":null}         (vestigial — see below)
 api → host  : {"t":"offer", ...}                   (see signaling)
 ```
 
 Presence state per host: `online` while the socket is open, else `offline`; `last_seen`. Clients poll `GET /v1/computers` → list of paired hosts with `{device_id, name, platform, online, last_seen, caps}`. Pairing records ownership: the API stores `(client_id, host_id)` rows written when the pairing WS observes `Done` (the API is *told* the pairing succeeded by both sockets sending `Done`; the cryptographic pairing is between the devices).
 
 `GET /v1/computers` also accepts long-poll `?wait=25` returning early on presence change.
+
+`pong.reflexive` is vestigial and no peer reads it. It was meant to carry the
+observed UDP address from a "relay STUN-lite" that was never built, and a
+presence socket could not supply one anyway: it is TCP, so the address it
+observes is not the UDP mapping a peer punches from. `services/edge` returns
+`null`; `services/api` returns its WebSocket peer address, which is the right
+host and the wrong port. Peers do not depend on either — they discover their own
+reflexive address (below).
+
+## Reflexive addresses
+
+Each peer learns the address its NAT presents it at by sending a STUN Binding
+Request (RFC 5389) from the **same UDP socket** the QUIC endpoint will use, and
+puts the answer in `Candidates.reflexive`. The socket matters: a mapping belongs
+to a socket, so an address discovered on any other socket describes a hole that
+was never opened. `transport::endpoint::peer_endpoint_with_reflexive` is
+therefore the only place this happens — it binds, probes, and only then hands
+the socket to quinn.
+
+This is entirely a peer concern. The control plane neither performs nor proxies
+STUN; it forwards `Candidates` verbatim, `reflexive` included, which is why no
+service change was needed to enable it.
+
+Two servers are asked, so their agreement says something. If they report the
+same address the NAT reuses one mapping per socket and the peer can reach it. If
+they disagree the NAT allocates per destination (RFC 4787 address-dependent
+mapping; "symmetric" in older writing), no advertised address can work, and the
+peer advertises **none** — the same rule as `relay` being absent rather than a
+placeholder. Such a session needs a relay.
 
 ## Signaling
 
@@ -135,7 +164,8 @@ a real host through a real deployment.
 
 The edge deployment has no relay: `/v1/relay/info` is 404 there, and its `pong`
 carries no reflexive address, because its presence socket is TCP and the UDP
-port a host punches from is not visible on it.
+port a host punches from is not visible on it. Direct sessions still cross NATs
+there, because the reflexive address comes from the peers themselves.
 
 ## Relay (`services/relay`)
 

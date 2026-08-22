@@ -31,12 +31,23 @@ pub struct HostConfig {
     /// addresses are advertised and no punching happens — for networks where
     /// revealing interface addresses is unwanted or punching is known futile.
     pub allow_direct: bool,
+    /// STUN servers asked, on the peer socket itself, for the address this
+    /// host's NAT presents it at. Without one, only local interface addresses
+    /// are advertised and nothing off the LAN can punch to us. Empty disables
+    /// the probe — for an air-gapped or LAN-only deployment, or to keep the
+    /// host's public address off a third party's logs.
+    pub stun_servers: Vec<String>,
 }
 
 impl HostConfig {
     /// The default peer-link bind: every interface, ephemeral port.
     pub fn default_bind() -> std::net::SocketAddr {
         "0.0.0.0:0".parse().unwrap()
+    }
+    /// The default STUN servers. Two operators, so that agreeing answers say
+    /// something about the NAT rather than about one server.
+    pub fn default_stun_servers() -> Vec<String> {
+        stream_transport::stun::DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect()
     }
     pub fn platform() -> &'static str {
         if cfg!(target_os = "macos") {

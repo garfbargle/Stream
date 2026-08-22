@@ -43,6 +43,15 @@ struct Args {
     /// Relay only: do not advertise local addresses or attempt hole punching.
     #[arg(long)]
     no_direct: bool,
+    /// STUN server to learn this host's public UDP address from, so a client
+    /// off the LAN has something to punch toward. Repeatable; overrides the
+    /// defaults entirely when given.
+    #[arg(long = "stun", env = "STREAM_STUN", value_delimiter = ',')]
+    stun: Vec<String>,
+    /// Skip reflexive discovery: advertise local addresses only. Direct links
+    /// then work on the LAN and nowhere else.
+    #[arg(long, conflicts_with = "stun")]
+    no_stun: bool,
 }
 
 /// Where the installer leaves the code for the daemon's first run.
@@ -77,6 +86,11 @@ async fn main() -> Result<()> {
         require_pairing_approval: false,
         bind: HostConfig::default_bind(),
         allow_direct: !args.no_direct,
+        stun_servers: match (args.no_stun, args.stun.is_empty()) {
+            (true, _) => Vec::new(),
+            (false, true) => HostConfig::default_stun_servers(),
+            (false, false) => args.stun.clone(),
+        },
     };
 
     let (ev_tx, mut ev_rx) = mpsc::channel(64);

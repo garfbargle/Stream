@@ -57,6 +57,7 @@ pub async fn start(app: AppHandle, state: State<'_, HostState>) -> Result<String
         require_pairing_approval: true,
         bind: HostConfig::default_bind(),
         allow_direct: true,
+        stun_servers: HostConfig::default_stun_servers(),
     };
     let (ev_tx, mut ev_rx) = mpsc::channel(64);
     let host = Host::new(config, ev_tx).map_err(|e| e.to_string())?;

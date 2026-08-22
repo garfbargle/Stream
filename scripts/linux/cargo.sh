@@ -15,13 +15,21 @@ docker build -q -t stream-build -f "$repo/scripts/linux/Dockerfile" "$repo/scrip
 # Forward the variables that change what a run does, so callers can drive the
 # container the same way they would a local cargo.
 env_args=""
-for v in RUST_LOG RUST_BACKTRACE STREAM_WRITE_FIXTURES; do
+for v in RUST_LOG RUST_BACKTRACE STREAM_WRITE_FIXTURES STREAM_LIVE_API STREAM_STUN; do
   eval "val=\${$v-}"
   [ -n "$val" ] && env_args="$env_args -e $v=$val"
 done
 
+# The NAT-traversal tests care which network stack they are on: Docker's
+# default bridge puts another NAT in front of the machine's own, so the address
+# a STUN server reports belongs to a mapping that is torn down with the
+# container. `STREAM_DOCKER_NETWORK=host` runs them on the machine's stack,
+# which is the one a real host would punch from.
+net_args=""
+[ -n "${STREAM_DOCKER_NETWORK-}" ] && net_args="--network ${STREAM_DOCKER_NETWORK}"
+
 # shellcheck disable=SC2086
-exec docker run --rm $env_args \
+exec docker run --rm $env_args $net_args \
   -v "$repo:/src" \
   -v stream-cargo-registry:/usr/local/cargo/registry \
   -v stream-cargo-git:/usr/local/cargo/git \

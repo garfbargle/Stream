@@ -94,14 +94,41 @@ missed, because nothing in them hangs up as fast as a real host does.
   costs input ~45 ms on loopback (kernel FIFO ahead of input); bulk must be paced (in-flight ≤ rate
   × few ms) or moved to its own connection. Also: the per-channel AEAD sequence check is strict per
   *channel*, so concurrent File streams would need per-stream sequence spaces.
-- **No NAT traversal yet.** No relay is deployed, and nothing fills in
-  `Candidates.reflexive` — `transport::direct::candidates_for` enumerates local
-  interfaces only. Hole punching therefore has nothing to punch at across a
-  NAT, and sessions work on the same LAN but not from outside it. The relay is
-  what unblocks this twice over: it is the fallback path *and* the STUN-lite
-  that observes a peer's real UDP address (docs/service-api.md). Deploying it
-  needs a host with a reachable UDP port. The protocol is already honest about
-  its absence: `SessionCreateReply.relay` is null rather than a placeholder.
+- **NAT traversal: reflexive discovery is in, the relay is still not deployed.**
+  `crates/transport/src/stun.rs` sends a STUN Binding Request from the peer
+  socket itself — before quinn takes ownership of it, since the answer is only
+  meaningful for *that* socket's mapping — and `HostSession::start` /
+  `ClientSession::connect` advertise the result as `Candidates.reflexive`. No
+  protocol change was needed: the field already existed and both control-plane
+  implementations pass candidates through opaquely, so `stream.c0di.com` carries
+  it without a redeploy. Peers ask two STUN servers (`stun.cloudflare.com`,
+  `stun.l.google.com`; `--stun` / `STREAM_STUN` override, `--no-stun` disables).
+  Agreement means the NAT reuses one mapping and the address is punchable;
+  disagreement means it allocates per destination and *nothing* is advertised,
+  because a known-unreachable candidate is worse than none.
+    - Proof it works off loopback: `cargo test -p stream-transport --test
+      reflexive -- --ignored` punches between two peers that are told nothing
+      but each other's public address, and the live slice test below carries a
+      host's public address through the real deployment and punches at it.
+    - Still missing: the relay, for address-dependent NATs and for carrier-grade
+      NAT. `services/relay` is written and tested but runs nowhere.
+
+- **Cloudflare cannot host the relay — checked, not assumed.** Containers take
+  no inbound UDP: "Because all Container requests are passed through a Worker,
+  end-users cannot make non-HTTP TCP or UDP requests to a Container instance"
+  (developers.cloudflare.com/containers/platform-details/architecture/). The
+  `network.assign_ipv4` field on the container config belongs to the underlying
+  Cloudchamber API, whose deployment endpoints answer `401 Unauthorized:
+  Account is not authorized` on this account — so the raw public-IP VM path is
+  shut too. Workers cannot listen on UDP at all. The one remaining Cloudflare
+  option is Realtime TURN (`turn.cloudflare.com`), which is a real UDP relay,
+  but the wrangler OAuth token has no `calls` scope (see `wrangler whoami`), so
+  it needs a dashboard-created API token — and adopting it means an
+  `AsyncUdpSocket` in `crates/transport` that wraps every datagram in TURN
+  ChannelData framing, plus replacing `RelayGrant` with TURN credentials minted
+  by the Worker. **A small VPS running `services/relay` unchanged is less work
+  and fewer moving parts.** Recommend that unless TURN is wanted for its
+  anycast footprint.
 - Not yet implemented (deliberately, and marked as such — no fakes): the Windows
   capture/inject backend (`crates/capture/src/platform/mod.rs` returns
   `Unsupported`), host audio capture

@@ -140,6 +140,41 @@ pub fn peer_endpoint(bind: SocketAddr) -> Result<Endpoint> {
     Ok(ep)
 }
 
+/// The same endpoint, plus the address a NAT presents this socket at.
+///
+/// The socket is bound here and probed *before* quinn takes ownership of it,
+/// because the whole value of the answer is that it describes this socket's
+/// mapping. Discovering it on a scratch socket would report a mapping that
+/// closes the moment the scratch socket does, and the peer would punch at
+/// nothing. Once quinn owns the socket it is no longer possible to read a
+/// STUN reply off it, so this is a one-shot at construction — which is enough,
+/// since the endpoint is built per session and punching follows within seconds.
+///
+/// A `None` reflexive address is a normal outcome, not a failure: no STUN
+/// server configured, none reachable, or a NAT whose mapping we know the peer
+/// cannot use (see `stun::Reflexive::advertisable`). The caller advertises
+/// local candidates only, exactly as it did before.
+pub async fn peer_endpoint_with_reflexive(
+    bind: SocketAddr,
+    stun_servers: &[String],
+    timeout: Duration,
+) -> Result<(Endpoint, Option<crate::stun::Reflexive>)> {
+    let sock = std::net::UdpSocket::bind(bind)?;
+    // `from_std` requires it; quinn would set it anyway.
+    sock.set_nonblocking(true)?;
+    let (sock, reflexive) = if stun_servers.is_empty() {
+        (sock, None)
+    } else {
+        let sock = tokio::net::UdpSocket::from_std(sock)?;
+        let reflexive = crate::stun::observe(&sock, stun_servers, timeout).await;
+        (sock.into_std()?, reflexive)
+    };
+    let runtime = quinn::default_runtime().ok_or_else(|| TransportError::Protocol("no async runtime for the QUIC endpoint"))?;
+    let mut ep = Endpoint::new(quinn::EndpointConfig::default(), Some(peer_server_config()?), sock, runtime)?;
+    ep.set_default_client_config(peer_client_config()?);
+    Ok((ep, reflexive))
+}
+
 /// Client-only endpoint (relay dialing on platforms where we don't accept).
 pub fn client_endpoint(bind: SocketAddr) -> Result<Endpoint> {
     Ok(Endpoint::client(bind)?)
