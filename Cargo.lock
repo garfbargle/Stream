@@ -4897,7 +4897,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stream-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4925,7 +4925,7 @@ dependencies = [
 
 [[package]]
 name = "stream-capture"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "block2",
@@ -4962,7 +4962,7 @@ dependencies = [
 
 [[package]]
 name = "stream-clientcore"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "stream-crypto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5016,7 +5016,7 @@ dependencies = [
 
 [[package]]
 name = "stream-desktop-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "stream-diagnostics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -5044,7 +5044,7 @@ dependencies = [
 
 [[package]]
 name = "stream-host-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "parking_lot",
@@ -5063,7 +5063,7 @@ dependencies = [
 
 [[package]]
 name = "stream-hostcore"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5099,7 +5099,7 @@ dependencies = [
 
 [[package]]
 name = "stream-hostd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5113,7 +5113,7 @@ dependencies = [
 
 [[package]]
 name = "stream-input"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "stream-protocol",
@@ -5122,7 +5122,7 @@ dependencies = [
 
 [[package]]
 name = "stream-mobile-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "parking_lot",
  "serde_json",
@@ -5138,7 +5138,7 @@ dependencies = [
 
 [[package]]
 name = "stream-pairing"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "parking_lot",
  "rand 0.8.7",
@@ -5152,7 +5152,7 @@ dependencies = [
 
 [[package]]
 name = "stream-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "ciborium",
@@ -5165,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "stream-relay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5190,7 +5190,7 @@ dependencies = [
 
 [[package]]
 name = "stream-session"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -5202,7 +5202,7 @@ dependencies = [
 
 [[package]]
 name = "stream-svc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -5221,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "stream-transport"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5246,14 +5246,14 @@ dependencies = [
 
 [[package]]
 name = "stream-uniffi-bindgen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "stream-video"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "stream-protocol",
