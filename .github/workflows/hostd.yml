@@ -20,13 +20,13 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: linux-x86_64
-            runner: ubuntu-24.04
+            runner: '["self-hosted","linux","nucchuck"]'
             triple: x86_64-unknown-linux-gnu
             arch: x86-64
             native: true
@@ -35,12 +35,12 @@ jobs:
             # backend links PipeWire, VA-API, D-Bus and xkbcommon, and
             # cross-compiling that C dependency tree is a great deal of pain
             # for a runner GitHub already provides.
-            runner: ubuntu-24.04-arm
+            runner: '["ubuntu-24.04-arm"]'
             triple: aarch64-unknown-linux-gnu
             arch: aarch64
             native: true
           - target: macos-aarch64
-            runner: macos-14
+            runner: '["macos-14"]'
             triple: aarch64-apple-darwin
             arch: arm64
             native: true
@@ -50,7 +50,7 @@ jobs:
             # queued indefinitely. The macOS SDK is universal, so this is only
             # a target flag, and the result is checked with `file` since an
             # x86_64 binary cannot be run here.
-            runner: macos-14
+            runner: '["macos-14"]'
             triple: x86_64-apple-darwin
             arch: x86_64
             native: false
@@ -60,6 +60,11 @@ jobs:
       - name: Install Linux host dependencies
         if: startsWith(matrix.target, 'linux')
         run: |
+          set -euo pipefail
+          if pkg-config --exists libpipewire-0.3 && pkg-config --exists libva && pkg-config --exists xkbcommon; then
+            echo "Linux host build dependencies already present."
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev \
@@ -109,7 +114,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, nucchuck]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
